@@ -70,7 +70,7 @@ h3 { font-size: 1.05rem; }
   padding-top: 8px; padding-bottom: 8px;
 }
 
-.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); }
+.brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--text); }
 .brand:hover { text-decoration: none; }
 .brand-mark {
   display: grid; place-items: center;
@@ -117,7 +117,7 @@ section { margin-bottom: 40px; }
   gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
 }
 .section-head p { margin: 0; color: var(--muted); font-size: .9rem; }
-.section-head a { font-size: .9rem; font-weight: 600; }
+.section-head a { font-size: .9rem; font-weight: 600; display: inline-flex; align-items: center; min-height: 44px; }
 
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }
@@ -340,6 +340,8 @@ section { margin-bottom: 40px; }
   background: rgba(8, 10, 13, .84); color: #e9ecf1;
   display: grid; place-items: center; font-size: 1rem; line-height: 1; cursor: pointer;
 }
+/* area sentuh 44x44 tanpa memperbesar ikon 30px */
+.card-remove::after { content: ""; position: absolute; inset: -7px; border-radius: 10px; }
 .card-remove:hover { border-color: var(--danger); color: #ff8a95; background: rgba(20, 10, 12, .94); }
 
 .progress-track {

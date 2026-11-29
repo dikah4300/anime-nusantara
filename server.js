@@ -541,6 +541,16 @@ function boot() {
   });
 }
 
+// Entry point harus berupa fungsi/server yang valid bila Vercel memakai server.js
+// sebagai root entrypoint ("Invalid export found in module server.cjs").
+function handler(req, res) {
+  return router(req, res).catch((err) => {
+    console.error('[server]', err);
+    if (!res.headersSent) fail(res, 500, 'INTERNAL', err.message);
+    else res.end();
+  });
+}
+
 if (require.main === module) boot();
 
-module.exports = { server, boot, init, router, apiStatus, getDetail };
+module.exports = Object.assign(handler, { server, boot, init, router, apiStatus, getDetail });

@@ -550,10 +550,16 @@ function withoutSchedule(home) {
   if (!home || typeof home !== 'object') return home;
   const { schedule, ...rest } = home;
   if (Array.isArray(rest.latest)) {
-    rest.latest = rest.latest.map((ep) => (ep && ep.anime ? Object.assign({}, ep, { anime: withCatalogPoster(Object.assign({}, ep.anime)) }) : ep));
+    rest.latest = rest.latest
+      .filter((ep) => !(ep && ep.anime && typeof ep.anime.slug === 'string' && ep.anime.slug.startsWith('end-')))
+      .map((ep) => (ep && ep.anime ? Object.assign({}, ep, { anime: withCatalogPoster(Object.assign({}, ep.anime)) }) : ep));
   }
   for (const key of ['ongoing', 'popular', 'ongoing_home']) {
-    if (Array.isArray(rest[key])) rest[key] = rest[key].map((a) => withCatalogPoster(Object.assign({}, a)));
+    if (Array.isArray(rest[key])) {
+      rest[key] = rest[key]
+        .filter((a) => !(a && typeof a.slug === 'string' && a.slug.startsWith('end-')))
+        .map((a) => withCatalogPoster(Object.assign({}, a)));
+    }
   }
   return rest;
 }

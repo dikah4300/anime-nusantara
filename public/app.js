@@ -211,24 +211,6 @@ function animeCard(a, opts = {}) {
   </article>`;
 }
 
-function donghuaCard(a) {
-  const badge = a.status === 'ongoing' ? '<span class="card-badge">Ongoing</span>' : '';
-  const epBadge = a.episodes ? `<span class="card-badge ep">${esc(a.episodes)} eps</span>` : '';
-  const poster = a.poster_url
-    ? `<img src="${esc(a.poster_url)}" alt="Poster ${esc(a.title)}" loading="lazy" width="300" height="450">`
-    : '<div class="card-poster"></div>';
-  const sub = [a.score ? '★ ' + fmtScore(a.score) : null, a.release_year || null, a.links && a.links.length ? 'Resmi' : null]
-    .filter(Boolean)
-    .join(' · ');
-  return `<article class="card">
-    <a class="card-link" href="/donghua/${esc(a.id)}" data-link>
-      <div class="card-poster">${poster}${badge}${epBadge}</div>
-      <h3 class="card-title">${esc(a.title)}</h3>
-      <p class="card-sub">${esc(sub || 'Donghua')}</p>
-    </a>
-  </article>`;
-}
-
 function pager(meta, onPage) {
   if (!meta || meta.total_pages <= 1) return '';
   return `<div class="pager">
@@ -965,16 +947,36 @@ function formatTime(secs) {
 }
 
 /* ---------------- donghua ---------------- */
+function donghuaEpisodeCard(a) {
+  const poster = a.poster
+    ? `<img src="${esc(a.poster)}" alt="Poster ${esc(a.series || a.title)}" loading="lazy" width="300" height="450">`
+    : '';
+  const epBadge = a.episode ? `<span class="card-badge ep">Ep ${esc(a.episode)}</span>` : '';
+  return `<article class="card">
+    <a class="card-link" href="/nonton-donghua/${esc(a.slug)}" data-link>
+      <div class="card-poster">${poster}<span class="card-badge">Sub Indo</span>${epBadge}</div>
+      <h3 class="card-title">${esc(a.series || a.title)}</h3>
+      <p class="card-sub">${esc(a.episode ? 'Episode ' + a.episode : a.title)}</p>
+    </a>
+  </article>`;
+}
+
+function donghuaSeriesLink(a) {
+  return `<a class="link-card" href="/donghua/${esc(a.slug)}" data-link>${esc(a.title)} <span class="ext">putar</span></a>`;
+}
+
 async function renderDonghuaList(params) {
   setActiveNav('donghua');
-  loading('Memuat katalog donghua...');
+  const q = (params.q || '').trim();
+  const jenis = q ? 'cari' : params.jenis === 'series' ? 'series' : 'terbaru';
+  loading('Memuat donghua...');
+
   let payload;
   try {
-    const qs = new URLSearchParams();
-    ['q', 'status', 'sort', 'page', 'limit'].forEach((k) => {
-      if (params[k]) qs.set(k, params[k]);
-    });
-    payload = await api('/api/donghua?' + qs.toString());
+    let url = '/api/donghua';
+    if (q) url += '?q=' + encodeURIComponent(q);
+    else if (jenis === 'series') url += '?jenis=series&page=' + encodeURIComponent(params.page || 1);
+    payload = await api(url);
   } catch (err) {
     view.innerHTML = errorBlock(err, 'Coba lagi');
     document.getElementById('retry-btn').onclick = () => renderDonghuaList(params);
@@ -982,59 +984,58 @@ async function renderDonghuaList(params) {
   }
   const rows = payload.data || [];
   const meta = payload.meta || {};
-  const fetched = meta.fetchedAt ? fmtDate(meta.fetchedAt) : null;
+
+  const tabs = `<div class="hero-actions" role="tablist" aria-label="Jenis daftar donghua">
+    <a class="chip ${jenis === 'terbaru' ? 'active' : ''}" href="/donghua" data-link role="tab" aria-selected="${jenis === 'terbaru'}">Rilisan terbaru</a>
+    <a class="chip ${jenis === 'series' ? 'active' : ''}" href="/donghua?jenis=series" data-link role="tab" aria-selected="${jenis === 'series'}">Semua series${jenis === 'series' && meta.total ? ' (' + meta.total + ')' : ''}</a>
+  </div>`;
+
+  let body = '';
+  if (jenis === 'cari') {
+    body = rows.length
+      ? `<p class="small muted">${meta.total} series cocok dengan &quot;${esc(q)}&quot;.</p>
+        <div class="link-list">${rows.map(donghuaSeriesLink).join('')}</div>`
+      : `<div class="empty">Tidak ada series yang cocok dengan &quot;${esc(q)}&quot;. Judul di sumber memakai judul Inggris, coba kata lain seperti &quot;renegade&quot; atau &quot;soul land&quot;.</div>`;
+  } else if (jenis === 'series') {
+    body = rows.length
+      ? `<div class="link-list">${rows.map(donghuaSeriesLink).join('')}</div>${pager(meta)}`
+      : '<div class="empty">Daftar series tidak dapat dimuat.</div>';
+  } else {
+    body = rows.length
+      ? `<p class="small muted">${rows.length} episode terbaru Sub Indo. Klik untuk langsung memutar.</p>
+        <div class="grid">${rows.map(donghuaEpisodeCard).join('')}</div>`
+      : '<div class="empty">Belum ada rilisan terbaru.</div>';
+  }
 
   view.innerHTML = `<div class="section-head">
       <h1>Donghua</h1>
-      <p>${meta.total ? meta.total + ' judul animasi Tiongkok' : 'Katalog donghua'}${fetched ? ' · data ' + esc(fetched) : ''}</p>
+      <p>Animasi Tiongkok Sub Indo, diputar langsung di halaman situs ini.</p>
     </div>
-    <div class="notice">
-      Donghua diputar di platform resmi pemegang lisensi (Bilibili/Bstation, iQIYI, WeTV, Youku, Muse Indonesia). Setiap judul menampilkan tautan resminya.
-    </div>
+    ${tabs}
     <form class="toolbar" id="donghua-form">
       <div class="field" style="flex:1 1 240px">
-        <label for="d-q">Judul</label>
-        <input id="d-q" name="q" type="search" value="${esc(params.q || '')}" placeholder="Cari donghua, misalnya link click">
+        <label for="d-q">Cari series</label>
+        <input id="d-q" name="q" type="search" value="${esc(q)}" placeholder="Misalnya renegade, soul land, martial master">
       </div>
-      <div class="field">
-        <label for="d-status">Status</label>
-        <select id="d-status" name="status">
-          <option value="">Semua status</option>
-          <option value="ongoing" ${params.status === 'ongoing' ? 'selected' : ''}>Ongoing</option>
-          <option value="completed" ${params.status === 'completed' ? 'selected' : ''}>Selesai</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="d-sort">Urutkan</label>
-        <select id="d-sort" name="sort">
-          <option value="popular" ${!params.sort || params.sort === 'popular' ? 'selected' : ''}>Terpopuler</option>
-          <option value="score" ${params.sort === 'score' ? 'selected' : ''}>Skor tertinggi</option>
-          <option value="newest" ${params.sort === 'newest' ? 'selected' : ''}>Tahun terbaru</option>
-          <option value="episodes" ${params.sort === 'episodes' ? 'selected' : ''}>Episode terbanyak</option>
-          <option value="title" ${params.sort === 'title' ? 'selected' : ''}>Judul A-Z</option>
-        </select>
-      </div>
-      <button class="btn btn-primary" type="submit">Terapkan</button>
+      <button class="btn btn-primary" type="submit">Cari</button>
     </form>
-    ${rows.length ? `<div class="grid">${rows.map(donghuaCard).join('')}</div>` : '<div class="empty">Tidak ada donghua yang cocok.</div>'}
-    ${pager(meta)}`;
+    ${body}`;
 
   const form = document.getElementById('donghua-form');
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const data = new FormData(form);
-    const qs = new URLSearchParams();
-    for (const [k, v] of data.entries()) if (v && v !== 'popular') qs.set(k, v);
-    navigate('/donghua' + (qs.toString() ? '?' + qs.toString() : ''));
+    const term = new FormData(form).get('q');
+    const value = String(term || '').trim();
+    navigate(value ? '/donghua?q=' + encodeURIComponent(value) : '/donghua' + (jenis === 'series' ? '?jenis=series' : ''));
   });
-  form.querySelectorAll('select').forEach((sel) => sel.addEventListener('change', () => form.requestSubmit()));
 
   const pagerEl = view.querySelector('.pager');
   if (pagerEl) {
     pagerEl.addEventListener('click', (ev) => {
       const btn = ev.target.closest('button[data-page]');
       if (!btn || btn.disabled) return;
-      const next = new URLSearchParams(params);
+      const next = new URLSearchParams();
+      next.set('jenis', 'series');
       next.set('page', btn.dataset.page);
       navigate('/donghua?' + next.toString());
       window.scrollTo({ top: 0 });
@@ -1042,70 +1043,175 @@ async function renderDonghuaList(params) {
   }
 }
 
-async function renderDonghuaDetail(id) {
+async function renderDonghuaDetail(slug) {
   setActiveNav('donghua');
   loading('Memuat detail donghua...');
   let item;
   try {
-    item = (await api('/api/donghua/' + encodeURIComponent(id))).data;
+    item = (await api('/api/donghua/series/' + encodeURIComponent(slug))).data;
   } catch (err) {
     view.innerHTML = errorBlock(err, 'Coba lagi');
-    document.getElementById('retry-btn').onclick = () => renderDonghuaDetail(id);
+    document.getElementById('retry-btn').onclick = () => renderDonghuaDetail(slug);
     return;
   }
 
+  const eps = item.episodes || [];
+  const latest = eps[0] || null;
+  const shownCount = 40;
+  const shown = eps.slice(0, shownCount);
+  const chips = (list) =>
+    list
+      .map((e) => `<a class="chip" href="/nonton-donghua/${esc(e.slug)}" data-link>Ep ${esc(e.number || '?')}</a>`)
+      .join('');
+
   view.innerHTML = `<div class="detail-head">
       <div class="detail-poster">
-        ${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="Poster ${esc(item.title)}" width="440" height="660">` : ''}
+        ${item.poster ? `<img src="${esc(item.poster)}" alt="Poster ${esc(item.title)}" width="440" height="660">` : ''}
       </div>
       <div>
         <h1 class="detail-title">${esc(item.title)}</h1>
-        ${item.title_romaji && item.title_romaji !== item.title ? `<p class="detail-alt">${esc(item.title_romaji)}</p>` : ''}
-        ${item.title_native ? `<p class="detail-alt small">${esc(item.title_native)}</p>` : ''}
+        ${item.alt ? `<p class="detail-alt">${esc(item.alt)}</p>` : ''}
         <div class="meta-row">
-          ${item.status === 'ongoing' ? '<span class="tag live">Ongoing</span>' : `<span class="tag">${esc(item.status === 'completed' ? 'Selesai' : item.status || 'Tidak diketahui')}</span>`}
-          ${item.score ? `<span class="tag score">★ ${fmtScore(item.score)}</span>` : ''}
-          ${item.format ? `<span class="tag">${esc(item.format)}</span>` : ''}
-          ${item.release_year ? `<span class="tag">${esc(item.release_year)}</span>` : ''}
-          ${item.episodes ? `<span class="tag">${esc(item.episodes)} episode</span>` : '<span class="tag">Episode belum diumumkan</span>'}
-          ${item.duration ? `<span class="tag">${esc(item.duration)} menit/episode</span>` : ''}
+          ${item.status === 'ongoing' ? '<span class="tag live">Ongoing</span>' : item.status === 'completed' ? '<span class="tag">Selesai</span>' : ''}
+          ${item.rating ? `<span class="tag score">★ ${fmtScore(item.rating)}</span>` : ''}
+          ${item.type ? `<span class="tag">${esc(item.type)}</span>` : ''}
+          ${item.released ? `<span class="tag">${esc(item.released)}</span>` : ''}
+          ${eps.length ? `<span class="tag">${eps.length} episode tersedia</span>` : ''}
+          ${item.duration ? `<span class="tag">${esc(item.duration)}</span>` : ''}
         </div>
         <div class="meta-row">
           ${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join('')}
         </div>
-        ${item.next_airing_at ? `<div class="countdown"><span>Episode berikutnya</span><strong>${esc(daysUntil(item.next_airing_at) || '')} <span class="muted">(Episode ${esc(item.next_airing_episode || '?')})</span></strong></div>` : ''}
-        <p class="synopsis">${esc(item.synopsis || 'Sinopsis belum tersedia dalam bahasa Inggris pada sumber data.')}</p>
+        <p class="synopsis">${esc(item.synopsis || 'Sinopsis belum tersedia di sumber.')}</p>
         <div class="hero-actions">
-          ${bookmarkButtonHtml('donghua', item.id)}
+          ${latest ? `<a class="btn btn-primary" href="/nonton-donghua/${esc(latest.slug)}" data-link>Putar episode ${esc(latest.number || 'terbaru')}</a>` : ''}
+          ${bookmarkButtonHtml('donghua', item.slug)}
         </div>
+        <p class="small muted" style="margin-top:12px">Episode Sub Indo dari anichin.my. <a href="${esc(item.source_url)}" target="_blank" rel="noopener noreferrer">Buka halaman sumber</a></p>
       </div>
     </div>
 
     <section>
       <div class="section-head">
-        <h2>Tonton di platform resmi</h2>
-        <p>Sub Indo tersedia di sebagian platform; gunakan tautan resmi di bawah.</p>
+        <h2>Daftar episode (${eps.length})</h2>
+        <p>Episode terbaru di atas. Klik nomor episode untuk memutar di pemutar situs ini.</p>
       </div>
       ${
-        (item.links || []).length
-          ? `<div class="link-list">${item.links
-              .map((l) => `<a class="link-card" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} <span class="ext">buka</span></a>`)
-              .join('')}</div>`
-          : '<div class="notice warn">Platform resmi untuk judul ini belum terdaftar di sumber data. Cari judulnya langsung di Bilibili, iQIYI, atau WeTV.</div>'
+        eps.length
+          ? `<div class="hero-actions" id="donghua-eps" role="group" aria-label="Daftar episode">${chips(shown)}</div>
+             ${eps.length > shownCount ? `<button class="btn" id="donghua-more" type="button" style="margin-top:12px">Tampilkan semua ${eps.length} episode</button>` : ''}`
+          : '<div class="empty">Belum ada episode yang diterbitkan.</div>'
       }
-      <p class="small muted" style="margin-top:14px">Sumber metadata: <a href="${esc(item.source_url)}" target="_blank" rel="noopener noreferrer">AniList #${esc(item.id)}</a></p>
     </section>`;
+
+  const more = document.getElementById('donghua-more');
+  if (more) {
+    more.addEventListener('click', () => {
+      const box = document.getElementById('donghua-eps');
+      box.innerHTML = chips(eps);
+      more.remove();
+    });
+  }
 
   bindBookmarkButton({
     kind: 'donghua',
-    id: item.id,
+    id: item.slug,
     title: item.title,
-    posterUrl: item.poster_url || '',
-    score: item.score || null,
+    posterUrl: item.poster || '',
+    score: item.rating || null,
     status: item.status || null,
-    releaseYear: item.release_year || null,
-    episodesCount: item.episodes || null,
+    releaseYear: item.released || null,
+    episodesCount: eps.length || null,
   });
+}
+
+async function renderDonghuaPlayer(epSlug) {
+  setActiveNav('donghua');
+  loading('Menyiapkan pemutar donghua...');
+  let ep;
+  try {
+    ep = (await api('/api/donghua/episode/' + encodeURIComponent(epSlug))).data;
+  } catch (err) {
+    view.innerHTML = errorBlock(err, 'Coba lagi');
+    document.getElementById('retry-btn').onclick = () => renderDonghuaPlayer(epSlug);
+    return;
+  }
+
+  const servers = ep.servers || [];
+  const first = servers[0] || null;
+  const eps = ep.episodes || [];
+  const seriesHref = ep.seriesSlug ? '/donghua/' + encodeURIComponent(ep.seriesSlug) : '/donghua';
+
+  view.innerHTML = `<div class="player-page">
+    <div>
+      <div class="player-shell">
+        ${first ? `<iframe class="player-iframe" id="dframe" src="${esc(first.src)}" title="${esc(ep.title)}" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>` : ''}
+        <div class="player-bar">
+          <a class="btn" id="detail-link" href="${seriesHref}" data-link>Detail series</a>
+          ${ep.prev ? `<a class="btn" id="prev-ep" href="/nonton-donghua/${esc(ep.prev)}" data-link>Episode sebelumnya</a>` : '<button class="btn" id="prev-ep" type="button" disabled>Episode sebelumnya</button>'}
+          ${ep.next ? `<a class="btn btn-primary" id="next-ep" href="/nonton-donghua/${esc(ep.next)}" data-link>Episode berikutnya</a>` : '<button class="btn btn-primary" id="next-ep" type="button" disabled>Episode berikutnya</button>'}
+          <span class="player-status" id="player-status">${first ? 'Memutar dari ' + esc(first.label) : 'Server video tidak tersedia'}</span>
+        </div>
+        <div id="player-error">${
+          first ? '' : '<div class="player-error" role="alert"><p><strong>TANPA_SERVER</strong> Sumber tidak mencantumkan server video untuk episode ini.</p></div>'
+        }</div>
+      </div>
+
+      <h1 style="margin:20px 0 6px" id="player-title">${esc(ep.title)}</h1>
+      <p class="muted" style="margin:0 0 16px" id="player-meta">${esc(ep.seriesTitle || '')}${ep.episode ? ' · Episode ' + esc(ep.episode) : ''} · Sub Indo</p>
+
+      <div class="hero-actions" id="server-actions" role="group" aria-label="Pilih server video">
+        ${servers
+          .map(
+            (s, i) =>
+              `<button class="chip ${i === 0 ? 'active' : ''}" type="button" data-src="${esc(s.src)}" data-label="${esc(s.label)}" aria-pressed="${i === 0}">${esc(s.label)}</button>`
+          )
+          .join('')}
+      </div>
+      <p class="small muted" style="margin-top:12px">Video diputar lewat server pihak ketiga yang dipakai sumber (OK.ru, Dailymotion, Rumble, Drive). Kalau satu server tersendat, pilih server lain.</p>
+    </div>
+
+    <aside class="ep-side">
+      <div class="ep-side-head" id="ep-side-head">Daftar episode (${eps.length})</div>
+      <div class="ep-side-list" id="ep-side-list">
+        ${
+          eps.length
+            ? eps
+                .map(
+                  (e) =>
+                    `<a class="item ${e.slug === epSlug ? 'active' : ''}" href="/nonton-donghua/${esc(e.slug)}" data-link>
+            <span class="num">${esc(e.number || '?')}</span>
+            <span>Episode ${esc(e.number || '?')}</span>
+            ${e.date ? `<span class="date">${esc(e.date)}</span>` : ''}
+          </a>`
+                )
+                .join('')
+            : '<p class="item muted">Daftar episode tidak tersedia.</p>'
+        }
+      </div>
+    </aside>
+  </div>`;
+
+  document.title = ep.title + ' - Anime Nusantara';
+
+  const frame = document.getElementById('dframe');
+  const statusEl = document.getElementById('player-status');
+  const actions = document.getElementById('server-actions');
+  actions.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-src]');
+    if (!btn || !frame) return;
+    frame.src = btn.dataset.src;
+    statusEl.textContent = 'Memutar dari ' + btn.dataset.label;
+    actions.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+    });
+  });
+
+  const active = view.querySelector('#ep-side-list .item.active');
+  if (active) active.scrollIntoView({ block: 'nearest' });
+
+  if (ep.seriesSlug) markEpisodeWatched(ep.seriesSlug, epSlug);
 }
 
 /* ---------------- koleksi (favorit & riwayat) ---------------- */
@@ -1372,9 +1478,13 @@ async function render() {
         else {
           m = path.match(/^\/donghua\/([\w.-]+)$/);
           if (m) await renderDonghuaDetail(decodeURIComponent(m[1]));
-          else
-            view.innerHTML = `<div class="empty"><h1 style="margin-top:0">Halaman tidak ditemukan</h1>
+          else {
+            m = path.match(/^\/nonton-donghua\/([\w.-]+)$/);
+            if (m) await renderDonghuaPlayer(decodeURIComponent(m[1]));
+            else
+              view.innerHTML = `<div class="empty"><h1 style="margin-top:0">Halaman tidak ditemukan</h1>
       <p><a href="/" data-link>Kembali ke beranda</a></p></div>`;
+          }
         }
       }
     }

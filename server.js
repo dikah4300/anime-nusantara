@@ -23,7 +23,7 @@ const cv = require('./lib/craftvel');
 const catalog = require('./lib/catalog');
 const episodes = require('./lib/episodes');
 const streams = require('./lib/streams');
-const donghua = require('./lib/anilist');
+const donghua = require('./lib/anichin');
 const scheduler = require('./lib/scheduler');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -514,22 +514,40 @@ async function router(req, res) {
   }
 
   if (pathname === '/api/donghua') {
-    const result = donghua.search({
-      q: q.get('q') || '',
-      status: q.get('status') || '',
-      genre: q.get('genre') || '',
-      sort: q.get('sort') || 'popular',
-      page: q.get('page') || 1,
-      limit: q.get('limit') || 24,
-    });
-    return send(res, 200, result);
+    try {
+      const qText = (q.get('q') || '').trim();
+      if (qText) {
+        const found = await donghua.search(qText);
+        return send(res, 200, { data: found, meta: { q: qText, total: found.length } });
+      }
+      const jenis = q.get('jenis') === 'series' ? 'series' : 'terbaru';
+      if (jenis === 'series') {
+        const result = await donghua.seriesPage(q.get('page') || 1);
+        return send(res, 200, result);
+      }
+      const result = await donghua.latest();
+      return send(res, 200, result);
+    } catch (err) {
+      return fail(res, err.status || 502, err.code || 'DONGHUA_ERROR', err.message);
+    }
   }
 
-  if (pathname.startsWith('/api/donghua/')) {
-    const id = pathname.slice('/api/donghua/'.length);
-    const item = donghua.byId(id);
-    if (!item) return fail(res, 404, 'NOT_FOUND', 'Judul donghua tidak ditemukan');
-    return ok(res, item);
+  if (pathname.startsWith('/api/donghua/series/')) {
+    const slug = pathname.slice('/api/donghua/series/'.length);
+    try {
+      return ok(res, await donghua.series(slug));
+    } catch (err) {
+      return fail(res, err.status || 502, err.code || 'DONGHUA_ERROR', err.message);
+    }
+  }
+
+  if (pathname.startsWith('/api/donghua/episode/')) {
+    const slug = pathname.slice('/api/donghua/episode/'.length);
+    try {
+      return ok(res, await donghua.episode(slug));
+    } catch (err) {
+      return fail(res, err.status || 502, err.code || 'DONGHUA_ERROR', err.message);
+    }
   }
 
   if (pathname === '/api/refresh') {
@@ -560,7 +578,7 @@ async function router(req, res) {
   ) {
     return serveIndex(res);
   }
-  if (/^\/(anime|nonton|donghua)\/[\w.-]+$/.test(pathname)) return serveIndex(res);
+  if (/^\/(anime|nonton|donghua|nonton-donghua)\/[\w.-]+$/.test(pathname)) return serveIndex(res);
 
   if (pathname === '/favicon.ico') return send(res, 204, '');
   return serveStatic(req, res, pathname);
@@ -593,7 +611,7 @@ function init() {
 function boot() {
   init();
   const d = donghua.stats();
-  console.log(`[boot] donghua tersimpan: ${d.total} judul (update: ${d.fetchedAt || 'belum ada'})`);
+  console.log(`[boot] donghua: ${d.indexedSeries} judul terindeks dari ${d.source}`);
   server.listen(PORT, HOST, () => {
     console.log(`[boot] Anime Nusantara siap di http://${HOST}:${PORT}`);
     scheduler.start();

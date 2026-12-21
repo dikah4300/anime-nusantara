@@ -718,121 +718,58 @@ let currentPlayer = null;
 
 async function renderPlayer(epSlug) {
   setActiveNav('anime');
-  loading('Menyiapkan pemutar...');
   const guessedSlug = epSlug.replace(/-episode-\d+$/, '');
-  let detail = null;
-  let stream = null;
-  let streamErr = null;
-
-  try {
-    detail = (await api('/api/anime/' + encodeURIComponent(guessedSlug))).data;
-  } catch (err) {
-    detail = null;
-  }
-
-  try {
-    stream = await api('/api/stream/' + encodeURIComponent(epSlug));
-  } catch (err) {
-    streamErr = err;
-  }
-
-  const animeSlug = (detail && detail.slug) || guessedSlug;
-  const eps = (detail && detail.episodes) || [];
-  const idx = eps.findIndex((e) => e.slug === epSlug);
-  const current = idx >= 0 ? eps[idx] : null;
-  const prev = idx > 0 ? eps[idx - 1] : null;
-  const next = idx >= 0 && idx < eps.length - 1 ? eps[idx + 1] : null;
-  const title = (detail && detail.title) || (current && current.title) || epSlug;
-  const watchedSet = getWatchedSet(animeSlug);
-
-  const servers = (stream && stream.data && stream.data.servers) || [];
   const proxyBase = '/api/video/' + encodeURIComponent(epSlug);
-  const src = servers.length ? proxyBase + '?q=' + encodeURIComponent(servers[0].quality || '') : '';
 
+  // Pemutar dipasang lebih dulu tanpa menunggu API: elemen <video> langsung
+  // meminta byte pertama ke relay, sedangkan detail anime dan daftar sumber
+  // diambil paralel di belakang.
   view.innerHTML = `<div class="player-page">
     <div>
       <div class="player-shell">
-        <video class="player-video" id="video" controls playsinline preload="metadata"
-          ${detail && detail.poster_url ? `poster="${esc(detail.poster_url)}"` : ''} ${src ? `src="${esc(src)}"` : ''}></video>
+        <video class="player-video" id="video" controls playsinline preload="auto" src="${esc(proxyBase)}"></video>
         <div class="player-bar">
-          <a class="btn" href="/anime/${esc(animeSlug)}" data-link>Detail anime</a>
-          ${prev ? `<a class="btn" href="/nonton/${esc(prev.slug)}" data-link>Episode ${esc(prev.episode_number)}</a>` : '<button class="btn" disabled>Episode sebelumnya</button>'}
-          ${next ? `<a class="btn btn-primary" href="/nonton/${esc(next.slug)}" data-link>Episode ${esc(next.episode_number)}</a>` : '<button class="btn" disabled>Episode berikutnya</button>'}
-          <span class="player-status" id="player-status">${servers.length ? servers.length + ' sumber video' : ''}</span>
+          <a class="btn" id="detail-link" href="/anime/${esc(guessedSlug)}" data-link>Detail anime</a>
+          <button class="btn" id="prev-ep" type="button" disabled>Episode sebelumnya</button>
+          <button class="btn btn-primary" id="next-ep" type="button" disabled>Episode berikutnya</button>
+          <span class="player-status" id="player-status">Menyiapkan sumber video...</span>
         </div>
         <div id="player-error"></div>
       </div>
 
-      <h1 style="margin:20px 0 6px">${esc(title)}</h1>
-      <p class="muted" style="margin:0 0 16px">
-        ${current ? esc(current.label || 'Episode ' + current.episode_number) : esc(epSlug)}
-        ${current && current.released_at ? ' · rilis ' + esc(fmtDate(current.released_at)) : ''}
-        · Sub Indo
-      </p>
+      <h1 style="margin:20px 0 6px" id="player-title">${esc(epSlug)}</h1>
+      <p class="muted" style="margin:0 0 16px" id="player-meta">Sub Indo</p>
 
-      <div class="hero-actions" id="server-actions" role="group" aria-label="Pilih kualitas video">
-        ${servers
-          .map(
-            (s, i) =>
-              `<button class="chip ${i === 0 ? 'active' : ''}" type="button" data-quality="${esc(s.quality || '')}" aria-pressed="${i === 0}">${esc(s.label || s.quality || 'Sumber ' + (i + 1))}</button>`
-          )
-          .join('')}
-      </div>
-      ${stream && stream.data && stream.data.quota ? `<p class="small muted">Kuota API: sisa ${esc(stream.data.quota.remaining)} dari ${esc(stream.data.quota.limit)} resolusi episode bulan ini.</p>` : ''}
+      <div class="hero-actions" id="server-actions" role="group" aria-label="Pilih kualitas video"></div>
+      <p class="small muted" id="quota-line"></p>
     </div>
 
     <aside class="ep-side">
-      <div class="ep-side-head">${eps.length ? 'Daftar episode (' + eps.length + ')' : 'Daftar episode'}</div>
+      <div class="ep-side-head" id="ep-side-head">Daftar episode</div>
       <div class="ep-side-list" id="ep-side-list">
-        ${
-          eps.length
-            ? eps
-                .map((e) => {
-                  const cls = ['item', e.slug === epSlug ? 'active' : '', watchedSet.has(e.slug) ? 'watched' : ''].filter(Boolean).join(' ');
-                  return `<a class="${cls}" href="/nonton/${esc(e.slug)}" data-link>
-                    <span class="num">${esc(e.episode_number)}</span>
-                    <span>Episode ${esc(e.episode_number)}</span>
-                    ${e.released_at ? `<span class="date">${esc(e.released_at)}</span>` : ''}
-                  </a>`;
-                })
-                .join('')
-            : '<p class="item muted">Episode tidak dapat dimuat.</p>'
-        }
+        <p class="item muted">Memuat episode...</p>
       </div>
     </aside>
   </div>`;
 
-  document.title = title + ' - Anime Nusantara';
-  if (idx >= 0) {
-    const active = view.querySelector('#ep-side-list .item.active');
-    if (active) active.scrollIntoView({ block: 'nearest' });
-  }
-
-  // tombol kualitas
-  const serverActions = document.getElementById('server-actions');
-  if (serverActions) {
-    serverActions.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button[data-quality]');
-      if (!btn) return;
-      const video = document.getElementById('video');
-      const time = video.currentTime;
-      const quality = btn.dataset.quality;
-      video.src = proxyBase + (quality ? '?q=' + encodeURIComponent(quality) : '');
-      video.load();
-      video.addEventListener('loadedmetadata', () => {
-        if (time > 0.5) video.currentTime = time;
-        video.play().catch(() => {});
-      }, { once: true });
-      serverActions.querySelectorAll('button').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
-      });
-    });
-  }
-
   const video = document.getElementById('video');
   const errBox = document.getElementById('player-error');
   const statusEl = document.getElementById('player-status');
+  const serverActions = document.getElementById('server-actions');
+
+  let detail = null;
+  let stream = null;
+  let streamErr = null;
+  let streamFailure = null;
+  let animeSlug = guessedSlug;
+  let eps = [];
+  let idx = -1;
+  let current = null;
+  let prev = null;
+  let next = null;
+  let title = epSlug;
+  let servers = [];
+  let lastSavedAt = 0;
 
   function showError(message, code, canRetry) {
     errBox.innerHTML = `<div class="player-error" role="alert">
@@ -859,6 +796,9 @@ async function renderPlayer(epSlug) {
   }
 
   function saveHistorySnapshot(pos, dur, completed) {
+    // Metadata anime bisa belum tiba saat video mulai; jangan menulis riwayat
+    // dengan slug sebagai judul, nanti ditimpa timeupdate setelah data siap.
+    if (!detail && !current) return;
     const epNumMatch = epSlug.match(/-episode-(\d+)$/);
     const episodeNumber = current ? current.episode_number : epNumMatch ? Number(epNumMatch[1]) : null;
     upsertHistory({
@@ -876,56 +816,144 @@ async function renderPlayer(epSlug) {
     localStorage.setItem('anime:last:' + animeSlug, epSlug);
   }
 
-  if (streamErr) {
-    showError(streamErr.message, streamErr.code, true);
-  } else if (!src) {
-    showError('Tautan video tidak tersedia untuk episode ini.', 'STREAM_NOT_FOUND', true);
+  // Listener dipasang sebelum menunggu API supaya metadata yang tiba cepat
+  // tidak terlewat (resume posisi dan penanganan error tetap jalan).
+  const key = 'anime:pos:' + epSlug;
+  const saved = parseFloat(localStorage.getItem(key) || '0');
+
+  video.addEventListener('loadedmetadata', () => {
+    if (saved > 15 && !Number.isNaN(video.duration) && saved < video.duration - 10) {
+      video.currentTime = saved;
+      statusEl.textContent = 'Melanjutkan dari ' + formatTime(saved);
+      statusEl.dataset.note = 'resume';
+    }
+    saveHistorySnapshot(video.currentTime || saved, video.duration, false);
+  }, { once: true });
+
+  video.addEventListener('timeupdate', () => {
+    if (video.currentTime >= 5 && Date.now() - lastSavedAt >= 4000) {
+      lastSavedAt = Date.now();
+      localStorage.setItem(key, String(Math.floor(video.currentTime)));
+      saveHistorySnapshot(video.currentTime, video.duration, false);
+      markEpisodeWatched(animeSlug, epSlug);
+    }
+  });
+
+  video.addEventListener('error', () => {
+    if (streamFailure) return showError(streamFailure.message, streamFailure.code, true);
+    const code = video.error ? video.error.code : 0;
+    const map = {
+      1: 'Pemuatan video dibatalkan.',
+      2: 'Koneksi ke server video terputus.',
+      3: 'Video tidak bisa didekode perangkat ini.',
+      4: 'Format video tidak didukung atau tautan kedaluwarsa.',
+    };
+    showError(map[code] || 'Terjadi kesalahan pemutaran.', 'VIDEO_ERROR_' + code, true);
+  });
+
+  video.addEventListener('playing', () => {
+    errBox.innerHTML = '';
+    saveHistorySnapshot(video.currentTime, video.duration, false);
+  });
+
+  video.addEventListener('ended', () => {
+    localStorage.removeItem('anime:pos:' + epSlug);
+    markEpisodeWatched(animeSlug, epSlug);
+    saveHistorySnapshot(video.duration || 0, video.duration || 0, true);
+    if (next) {
+      statusEl.innerHTML = `<a href="/nonton/${esc(next.slug)}" data-link>Episode ${esc(next.episode_number)} siap diputar</a>`;
+    }
+  });
+
+  const [detailRes, streamRes] = await Promise.allSettled([
+    api('/api/anime/' + encodeURIComponent(guessedSlug)),
+    api('/api/stream/' + encodeURIComponent(epSlug)),
+  ]);
+  if (detailRes.status === 'fulfilled') detail = detailRes.value.data;
+  if (streamRes.status === 'fulfilled') stream = streamRes.value;
+  else streamErr = streamRes.reason;
+
+  animeSlug = (detail && detail.slug) || guessedSlug;
+  eps = (detail && detail.episodes) || [];
+  idx = eps.findIndex((e) => e.slug === epSlug);
+  current = idx >= 0 ? eps[idx] : null;
+  prev = idx > 0 ? eps[idx - 1] : null;
+  next = idx >= 0 && idx < eps.length - 1 ? eps[idx + 1] : null;
+  title = (detail && detail.title) || (current && current.title) || epSlug;
+  servers = (stream && stream.data && stream.data.servers) || [];
+  const watchedSet = getWatchedSet(animeSlug);
+
+  document.title = title + ' - Anime Nusantara';
+  document.getElementById('player-title').textContent = title;
+  document.getElementById('player-meta').innerHTML =
+    (current ? esc(current.label || 'Episode ' + current.episode_number) : esc(epSlug)) +
+    (current && current.released_at ? ' · rilis ' + esc(fmtDate(current.released_at)) : '') +
+    ' · Sub Indo';
+
+  const detailLink = document.getElementById('detail-link');
+  if (detailLink) detailLink.href = '/anime/' + encodeURIComponent(animeSlug);
+  const prevEl = document.getElementById('prev-ep');
+  if (prevEl && prev) prevEl.outerHTML = `<a class="btn" id="prev-ep" href="/nonton/${esc(prev.slug)}" data-link>Episode ${esc(prev.episode_number)}</a>`;
+  const nextEl = document.getElementById('next-ep');
+  if (nextEl && next) nextEl.outerHTML = `<a class="btn btn-primary" id="next-ep" href="/nonton/${esc(next.slug)}" data-link>Episode ${esc(next.episode_number)}</a>`;
+
+  if (!statusEl.dataset.note) statusEl.textContent = servers.length ? servers.length + ' sumber video' : '';
+
+  serverActions.innerHTML = servers
+    .map(
+      (s, i) =>
+        `<button class="chip ${i === 0 ? 'active' : ''}" type="button" data-quality="${esc(s.quality || '')}" aria-pressed="${i === 0}">${esc(s.label || s.quality || 'Sumber ' + (i + 1))}</button>`
+    )
+    .join('');
+
+  const quotaLine = document.getElementById('quota-line');
+  if (quotaLine && stream && stream.data && stream.data.quota) {
+    quotaLine.textContent = `Kuota API: sisa ${stream.data.quota.remaining} dari ${stream.data.quota.limit} resolusi episode bulan ini.`;
   }
 
-  if (src) {
-    // resume posisi
-    const key = 'anime:pos:' + epSlug;
-    const saved = parseFloat(localStorage.getItem(key) || '0');
-    let lastSavedAt = 0;
+  document.getElementById('ep-side-head').textContent = eps.length ? 'Daftar episode (' + eps.length + ')' : 'Daftar episode';
+  document.getElementById('ep-side-list').innerHTML = eps.length
+    ? eps
+        .map((e) => {
+          const cls = ['item', e.slug === epSlug ? 'active' : '', watchedSet.has(e.slug) ? 'watched' : ''].filter(Boolean).join(' ');
+          return `<a class="${cls}" href="/nonton/${esc(e.slug)}" data-link>
+            <span class="num">${esc(e.episode_number)}</span>
+            <span>Episode ${esc(e.episode_number)}</span>
+            ${e.released_at ? `<span class="date">${esc(e.released_at)}</span>` : ''}
+          </a>`;
+        })
+        .join('')
+    : '<p class="item muted">Episode tidak dapat dimuat.</p>';
 
+  if (idx >= 0) {
+    const active = view.querySelector('#ep-side-list .item.active');
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  // tombol kualitas
+  serverActions.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-quality]');
+    if (!btn) return;
+    const time = video.currentTime;
+    const quality = btn.dataset.quality;
+    video.src = proxyBase + (quality ? '?q=' + encodeURIComponent(quality) : '');
+    video.load();
     video.addEventListener('loadedmetadata', () => {
-      if (saved > 15 && !Number.isNaN(video.duration) && saved < video.duration - 10) {
-        video.currentTime = saved;
-        statusEl.textContent = 'Melanjutkan dari ' + formatTime(saved);
-      }
-      saveHistorySnapshot(video.currentTime || saved, video.duration, false);
+      if (time > 0.5) video.currentTime = time;
+      video.play().catch(() => {});
     }, { once: true });
+    serverActions.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+    });
+  });
 
-    video.addEventListener('timeupdate', () => {
-      if (video.currentTime >= 5 && Date.now() - lastSavedAt >= 4000) {
-        lastSavedAt = Date.now();
-        localStorage.setItem(key, String(Math.floor(video.currentTime)));
-        saveHistorySnapshot(video.currentTime, video.duration, false);
-        markEpisodeWatched(animeSlug, epSlug);
-      }
-    });
-    video.addEventListener('error', () => {
-      const code = video.error ? video.error.code : 0;
-      const map = {
-        1: 'Pemuatan video dibatalkan.',
-        2: 'Koneksi ke server video terputus.',
-        3: 'Video tidak bisa didekode perangkat ini.',
-        4: 'Format video tidak didukung atau tautan kedaluwarsa.',
-      };
-      showError(map[code] || 'Terjadi kesalahan pemutaran.', 'VIDEO_ERROR_' + code, true);
-    });
-    video.addEventListener('playing', () => {
-      errBox.innerHTML = '';
-      saveHistorySnapshot(video.currentTime, video.duration, false);
-    });
-    video.addEventListener('ended', () => {
-      localStorage.removeItem('anime:pos:' + epSlug);
-      markEpisodeWatched(animeSlug, epSlug);
-      saveHistorySnapshot(video.duration || 0, video.duration || 0, true);
-      if (next) {
-        statusEl.innerHTML = `<a href="/nonton/${esc(next.slug)}" data-link>Episode ${esc(next.episode_number)} siap diputar</a>`;
-      }
-    });
+  if (streamErr) {
+    streamFailure = streamErr;
+    showError(streamErr.message, streamErr.code, true);
+  } else if (!servers.length) {
+    streamFailure = { message: 'Tautan video tidak tersedia untuk episode ini.', code: 'STREAM_NOT_FOUND' };
+    showError(streamFailure.message, streamFailure.code, true);
   }
 }
 
@@ -1314,6 +1342,13 @@ async function render() {
   const params = Object.fromEntries(url.searchParams.entries());
 
   view.onclick = null;
+  // Hentikan pemutaran video halaman sebelumnya sebelum tampilannya diganti.
+  const oldVideo = document.getElementById('video');
+  if (oldVideo) {
+    oldVideo.pause();
+    oldVideo.removeAttribute('src');
+    oldVideo.load();
+  }
   if (currentPlayer) {
     currentPlayer = null;
   }

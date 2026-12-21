@@ -121,6 +121,12 @@ async function getDetail(slug) {
 // di readyState 0. Relay lewat server lokal membuat pemutaran konsisten.
 // Tautan bisa kedaluwarsa di tengah sesi, jadi relay mencoba semua sumber lalu
 // resolve ulang sekali sebelum menyerah (pemutar tidak mati permanen).
+//
+// Koneksi ke host media dipertahankan (keep-alive) supaya tiap potongan Range
+// tidak membuka handshake TLS baru, dan sumber cadangan diuji paralel begitu
+// sumber utama gagal supaya mirror mati tidak menambah jeda awal pemutaran.
+const mediaAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15000, maxSockets: 32, maxFreeSockets: 16 });
+
 function openUpstream(target, headers, method) {
   return new Promise((resolve) => {
     let settled = false;
@@ -129,7 +135,9 @@ function openUpstream(target, headers, method) {
       settled = true;
       resolve(value);
     };
-    const upReq = https.request(target, { method, headers, timeout: 25000 }, (up) => {
+    const upReq = https.request(target, { method, headers, agent: mediaAgent, timeout: 12000 }, (up) => {
+      // Setelah header tiba, badan video boleh mengalir pelan tanpa diputus timeout.
+      upReq.setTimeout(0);
       if (up.statusCode >= 400) {
         up.resume();
         return done({ ok: false, status: up.statusCode });
@@ -169,23 +177,70 @@ async function proxyVideo(req, res, epSlug, q) {
   if (!order(entry.servers).length) return fail(res, 404, 'STREAM_NOT_FOUND', 'Tidak ada sumber video untuk episode ini.');
 
   let last = null;
+  const labelOf = (s) => s.label || s.quality || 'sumber';
+  const failOf = (s, attempt) => {
+    const info = { status: attempt.status, error: attempt.error, label: labelOf(s) };
+    console.log(`[video] ${epSlug} gagal di ${info.label} (${info.status || info.error})`);
+    return info;
+  };
+  const tryOne = async (s) => {
+    const target = (() => {
+      try {
+        return new URL(s.url);
+      } catch (err) {
+        return null;
+      }
+    })();
+    if (!target) return { ok: false, status: 0, error: 'URL_TIDAK_VALID' };
+    let attempt = await openUpstream(target, headers, method);
+    // Soket keep-alive bisa saja baru ditutup upstream; coba sekali lagi sebelum
+    // menandai sumber ini mati.
+    if (!attempt.ok && attempt.status === 0) attempt = await openUpstream(target, headers, method);
+    return attempt;
+  };
+
   const tryAll = async (servers) => {
-    for (const s of order(servers)) {
-      if (res.writableEnded || res.destroyed) return null;
-      const target = (() => {
-        try {
-          return new URL(s.url);
-        } catch (err) {
-          return null;
-        }
-      })();
-      if (!target) continue;
-      const attempt = await openUpstream(target, headers, method);
-      if (attempt.ok) return attempt;
-      last = { status: attempt.status, error: attempt.error, label: s.label || s.quality || 'sumber' };
-      console.log(`[video] ${epSlug} gagal di ${last.label} (${last.status || last.error})`);
-    }
-    return null;
+    const list = order(servers);
+    if (!list.length) return null;
+    if (res.writableEnded || res.destroyed) return null;
+    const first = await tryOne(list[0]);
+    if (first.ok) return first;
+    last = failOf(list[0], first);
+    const rest = list.slice(1);
+    if (!rest.length) return null;
+    let settled = false;
+    return new Promise((resolve) => {
+      let remaining = rest.length;
+      rest.forEach((s) => {
+        tryOne(s).then((attempt) => {
+          if (attempt.ok) {
+            if (settled) {
+              attempt.up.destroy();
+              return;
+            }
+            settled = true;
+            if (res.writableEnded || res.destroyed) {
+              attempt.up.destroy();
+              return resolve(null);
+            }
+            resolve(attempt);
+            return;
+          }
+          last = failOf(s, attempt);
+          remaining -= 1;
+          if (remaining === 0 && !settled) {
+            settled = true;
+            resolve(null);
+          }
+        }).catch(() => {
+          remaining -= 1;
+          if (remaining === 0 && !settled) {
+            settled = true;
+            resolve(null);
+          }
+        });
+      });
+    });
   };
 
   let hit = await tryAll(entry.servers);
@@ -204,6 +259,10 @@ async function proxyVideo(req, res, epSlug, q) {
   }
 
   const up = hit.up;
+  if (res.writableEnded || res.destroyed) {
+    up.destroy();
+    return;
+  }
   const outHeaders = {
     'Content-Type': up.headers['content-type'] || 'video/mp4',
     'Accept-Ranges': 'bytes',

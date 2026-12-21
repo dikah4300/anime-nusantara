@@ -214,6 +214,64 @@ async function fetchPosterWithRetry(url) {
   }
 }
 
+const ANILIST_COVER_QUERY = 'query ($s: String) { Media(search: $s, type: ANIME, sort: SEARCH_MATCH) { coverImage { extraLarge large } } }';
+
+function anilistCover(title) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({ query: ANILIST_COVER_QUERY, variables: { s: title } });
+    const req = https.request('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        'User-Agent': 'AnimeNusantara/1.0',
+      },
+      timeout: 15000,
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(text);
+          const cover = json && json.data && json.data.Media && json.data.Media.coverImage;
+          resolve(cover ? cover.extraLarge || cover.large || null : null);
+        } catch (err) {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.end(body);
+  });
+}
+
+// Poster Craftvel tidak ada untuk sebagian judul (mis. entri "end-*"): ambil dari AniList.
+async function fetchPosterFallback(slug) {
+  const item = catalog.bySlug(slug);
+  const dariSlug = slug.replace(/-sub-indo$/, '').replace(/^end-/, '').replace(/-/g, ' ');
+  const candidates = [];
+  for (const t of [item && item.title_english, item && item.title, dariSlug]) {
+    const bersih = String(t || '').trim().replace(/^end\s+/i, '');
+    if (bersih && !candidates.includes(bersih)) candidates.push(bersih);
+  }
+  for (const judul of candidates) {
+    const url = await anilistCover(judul);
+    if (!url) continue;
+    try {
+      return await fetchPosterWithRetry(url);
+    } catch (err) { /* lanjut kandidat berikutnya */ }
+  }
+  return null;
+}
+
+function detectImageType(buf) {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+  return 'image/webp';
+}
+
 async function servePoster(res, rawSlug) {
   let slug;
   try {
@@ -225,7 +283,7 @@ async function servePoster(res, rawSlug) {
 
   const sendBuffer = (buf) => {
     res.writeHead(200, {
-      'Content-Type': 'image/webp',
+      'Content-Type': detectImageType(buf),
       'Cache-Control': 'public, max-age=86400, immutable',
       'Content-Length': buf.length,
     });
@@ -248,6 +306,11 @@ async function servePoster(res, rawSlug) {
       ? catalogItem.poster_url
       : 'https://media.craftvel.com/v1/poster/anime/' + encodeURIComponent(slug) + '.webp';
     const job = fetchPosterWithRetry(upstream)
+      .catch(async (err) => {
+        const cadangan = await fetchPosterFallback(slug);
+        if (cadangan) return cadangan;
+        throw err;
+      })
       .then((buf) => {
         try {
           fs.mkdirSync(POSTER_DIR, { recursive: true });
@@ -474,10 +537,24 @@ async function apiStatus() {
   };
 }
 
+function withCatalogPoster(item) {
+  if (item && !item.poster_url && item.slug) {
+    const found = catalog.bySlug(item.slug);
+    if (found && found.poster_url) item.poster_url = found.poster_url;
+  }
+  return item;
+}
+
 function withoutSchedule(home) {
   // Jadwal punya endpoint sendiri (/api/schedule); jangan ikutkan ke payload beranda.
   if (!home || typeof home !== 'object') return home;
   const { schedule, ...rest } = home;
+  if (Array.isArray(rest.latest)) {
+    rest.latest = rest.latest.map((ep) => (ep && ep.anime ? Object.assign({}, ep, { anime: withCatalogPoster(Object.assign({}, ep.anime)) }) : ep));
+  }
+  for (const key of ['ongoing', 'popular', 'ongoing_home']) {
+    if (Array.isArray(rest[key])) rest[key] = rest[key].map((a) => withCatalogPoster(Object.assign({}, a)));
+  }
   return rest;
 }
 
@@ -534,6 +611,9 @@ async function apiAnimeDetail(slug) {
     eps = { slug, count: 0, data: [], error: err.message };
   }
   const relations = Array.isArray(base.relations) ? base.relations : [];
+  relations.forEach((r) => {
+    if (r && r.anime) withCatalogPoster(r.anime);
+  });
   return Object.assign({}, base, {
     relations,
     episodes: eps ? eps.data : [],

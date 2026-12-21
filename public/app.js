@@ -949,7 +949,7 @@ async function renderPlayer(epSlug) {
           return `<a class="${cls}" href="/nonton/${esc(e.slug)}" data-link>
             <span class="num">${esc(e.episode_number)}</span>
             <span>Episode ${esc(e.episode_number)}</span>
-            ${e.released_at ? `<span class="date">${esc(e.released_at)}</span>` : ''}
+            ${e.released_at ? `<span class="date">${esc(fmtDate(e.released_at) || e.released_at)}</span>` : ''}
           </a>`;
         })
         .join('')

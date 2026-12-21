@@ -244,6 +244,7 @@ section { margin-bottom: 40px; }
 .player-page { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
 .player-shell { background: #000; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .player-video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+.player-iframe { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; border: 0; }
 .player-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px; border-top: 1px solid var(--border); background: var(--surface); }
 .player-status { font-size: .82rem; color: var(--muted); margin-left: auto; }
 

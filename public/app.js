@@ -947,6 +947,12 @@ function formatTime(secs) {
 }
 
 /* ---------------- donghua ---------------- */
+function fmtTanggalDonghua(teks) {
+  // Tanggal dari sumber berformat Inggris ("December 21, 2026"); tampilkan dalam bahasa Indonesia.
+  const d = new Date(teks);
+  return Number.isNaN(d.getTime()) ? teks : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 function donghuaEpisodeCard(a) {
   const poster = a.poster
     ? `<img src="${esc(a.poster)}" alt="Poster ${esc(a.series || a.title)}" loading="lazy" width="300" height="450">`
@@ -1045,6 +1051,11 @@ async function renderDonghuaList(params) {
 
 async function renderDonghuaDetail(slug) {
   setActiveNav('donghua');
+  // Penanda lama dari katalog AniList (mis. donghua-126403) tidak ada di sumber anichin.
+  if (/^donghua-\d+$/.test(slug)) {
+    view.innerHTML = `<div class="empty">Judul ini berasal dari katalog lama dan sudah tidak tersedia. <a href="/donghua" data-link>Buka katalog donghua</a> untuk mencari judulnya.</div>`;
+    return;
+  }
   loading('Memuat detail donghua...');
   let item;
   try {
@@ -1182,7 +1193,7 @@ async function renderDonghuaPlayer(epSlug) {
                     `<a class="item ${e.slug === epSlug ? 'active' : ''}" href="/nonton-donghua/${esc(e.slug)}" data-link>
             <span class="num">${esc(e.number || '?')}</span>
             <span>Episode ${esc(e.number || '?')}</span>
-            ${e.date ? `<span class="date">${esc(e.date)}</span>` : ''}
+            ${e.date ? `<span class="date">${esc(fmtTanggalDonghua(e.date))}</span>` : ''}
           </a>`
                 )
                 .join('')

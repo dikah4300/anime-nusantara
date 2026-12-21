@@ -19,6 +19,36 @@ function esc(value) {
 
 const apiCache = new Map(); // path -> { at, body } untuk navigasi bolak-balik yang instan
 
+function posterFallbackSrc(title) {
+  // Poster pengganti untuk judul tanpa gambar atau gambarnya gagal dimuat.
+  const judul = String(title || 'Anime Nusantara').trim() || 'Anime Nusantara';
+  const inisial = judul.split(/\s+/).slice(0, 2).map((w) => (w[0] || '')).join('').toUpperCase() || 'AN';
+  const aman = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450" viewBox="0 0 300 450">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0" stop-color="#232a35"/><stop offset="1" stop-color="#10131a"/></linearGradient></defs>` +
+    `<rect width="300" height="450" fill="url(#g)"/>` +
+    `<rect x="14" y="14" width="272" height="422" fill="none" stroke="#ffb020" stroke-width="3" opacity="0.55"/>` +
+    `<text x="150" y="215" font-family="Segoe UI, Arial, sans-serif" font-size="72" font-weight="800" fill="#ffb020" text-anchor="middle">${aman(inisial)}</text>` +
+    `<text x="150" y="262" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#e9ecf1" text-anchor="middle">${aman(judul.slice(0, 28))}</text>` +
+    `<text x="150" y="402" font-family="Segoe UI, Arial, sans-serif" font-size="12" letter-spacing="3" fill="#98a2b0" text-anchor="middle">ANIME NUSANTARA</text>` +
+    `</svg>`;
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+
+function posterImg(url, title, attrs) {
+  const a = attrs || 'loading="lazy" width="300" height="450"';
+  return `<img src="${esc(url || posterFallbackSrc(title))}" alt="Poster ${esc(title || '')}" ${a}>`;
+}
+
+// Poster yang URL-nya rusak/404 otomatis diganti poster pengganti berinisial judul.
+document.addEventListener('error', (ev) => {
+  const img = ev.target;
+  if (!img || img.tagName !== 'IMG' || img.dataset.posterFallback) return;
+  img.dataset.posterFallback = '1';
+  img.src = posterFallbackSrc(String(img.alt || '').replace(/^Poster\s+/i, ''));
+}, true);
+
 async function api(path) {
   const cacheable = !path.startsWith('/api/stream/') && !path.startsWith('/api/status');
   if (cacheable) {
@@ -204,9 +234,7 @@ function errorBlock(err, retryLabel) {
 function animeCard(a, opts = {}) {
   const badge = a.status === 'ongoing' ? '<span class="card-badge">Ongoing</span>' : '';
   const epBadge = a.latest_episode ? `<span class="card-badge ep">Ep ${esc(a.latest_episode)}</span>` : '';
-  const poster = a.poster_url
-    ? `<img src="${esc(a.poster_url)}" alt="Poster ${esc(a.title)}" loading="lazy" width="300" height="450">`
-    : '<div class="card-poster"></div>';
+  const poster = posterImg(a.poster_url, a.title);
   const sub = [opts.sub || null, a.score ? '★ ' + fmtScore(a.score) : null, a.release_year || null]
     .filter(Boolean)
     .join(' · ');
@@ -294,7 +322,7 @@ async function renderHome() {
   if (hero) {
     html += `<section class="hero">
       <div class="hero-media">
-        <img src="${esc(hero.anime.poster_url || '')}" alt="" aria-hidden="true">
+        <img src="${esc(hero.anime.poster_url || posterFallbackSrc(hero.anime.title))}" alt="" aria-hidden="true">
       </div>
       <div class="hero-body">
         <p class="small muted">Episode terbaru · ${esc(hero.released_label || fmtDate(hero.released_at) || '')}</p>
@@ -325,9 +353,7 @@ async function renderHome() {
         .map((ep) => {
           const a = ep.anime || {};
           const sub = [ep.label || 'Episode ' + ep.episode_number, fmtDate(ep.released_at)].filter(Boolean).join(' · ');
-          const poster = a.poster_url
-            ? `<img src="${esc(a.poster_url)}" alt="Poster ${esc(a.title || '')}" loading="lazy" width="300" height="450">`
-            : '';
+          const poster = posterImg(a.poster_url, a.title || '');
           return `<article class="card">
             <a class="card-link" href="/nonton/${esc(ep.slug)}" data-link>
               <div class="card-poster">${poster}<span class="card-badge ep">Ep ${esc(ep.episode_number)}</span></div>
@@ -409,9 +435,7 @@ function buildContinueSection() {
             ? formatTime(item.position) + (item.duration > 0 ? ' / ' + formatTime(item.duration) : '')
             : fmtRelativeTime(item.updatedAt);
           const sub = [epNum !== '' ? 'Ep ' + epNum : item.episodeLabel, timeText].filter(Boolean).join(' · ');
-          const poster = item.posterUrl
-            ? `<img src="${esc(item.posterUrl)}" alt="Poster ${esc(item.title)}" loading="lazy" width="300" height="450">`
-            : '';
+          const poster = posterImg(item.posterUrl, item.title);
           return `<article class="card card-actions-wrap">
             <button class="card-remove" type="button" data-remove-history="${esc(item.animeSlug)}" title="Hapus dari lanjutkan menonton" aria-label="Hapus ${esc(item.title)} dari lanjutkan menonton">&times;</button>
             <a class="card-link" href="/nonton/${esc(item.episodeSlug)}" data-link>
@@ -638,7 +662,7 @@ async function renderDetail(slug) {
   view.innerHTML = `<div>
     <div class="detail-head">
       <div class="detail-poster">
-        ${data.poster_url ? `<img src="${esc(data.poster_url)}" alt="Poster ${esc(data.title)}" width="440" height="660">` : ''}
+        ${posterImg(data.poster_url, data.title, 'width="440" height="660"')}
       </div>
       <div>
         <h1 class="detail-title">${esc(data.title)}</h1>
@@ -966,9 +990,7 @@ function fmtTanggalDonghua(teks) {
 }
 
 function donghuaEpisodeCard(a) {
-  const poster = a.poster
-    ? `<img src="${esc(a.poster)}" alt="Poster ${esc(a.series || a.title)}" loading="lazy" width="300" height="450">`
-    : '';
+  const poster = posterImg(a.poster, a.series || a.title);
   const epBadge = a.episode ? `<span class="card-badge ep">Ep ${esc(a.episode)}</span>` : '';
   return `<article class="card">
     <a class="card-link" href="/nonton-donghua/${esc(a.slug)}" data-link>
@@ -1089,7 +1111,7 @@ async function renderDonghuaDetail(slug) {
 
   view.innerHTML = `<div class="detail-head">
       <div class="detail-poster">
-        ${item.poster ? `<img src="${esc(item.poster)}" alt="Poster ${esc(item.title)}" width="440" height="660">` : ''}
+        ${posterImg(item.poster, item.title, 'width="440" height="660"')}
       </div>
       <div>
         <h1 class="detail-title">${esc(item.title)}</h1>
@@ -1268,9 +1290,7 @@ function renderCollection(params, defaultTab = 'favorit') {
                   const href = b.kind === 'donghua' ? `/donghua/${esc(b.id)}` : `/anime/${esc(b.id)}`;
                   const kindTag = b.kind === 'donghua' ? '<span class="card-badge ep">Donghua</span>' : b.episodesCount ? `<span class="card-badge ep">${esc(b.episodesCount)} eps</span>` : '';
                   const statusBadge = b.status === 'ongoing' ? '<span class="card-badge" style="top:auto;bottom:6px">Ongoing</span>' : '';
-                  const poster = b.posterUrl
-                    ? `<img src="${esc(b.posterUrl)}" alt="Poster ${esc(b.title)}" loading="lazy" width="300" height="450">`
-                    : '';
+                  const poster = posterImg(b.posterUrl, b.title);
                   const sub = [b.score ? '★ ' + fmtScore(b.score) : null, b.releaseYear || null, b.kind === 'donghua' ? 'Donghua' : 'Anime']
                     .filter(Boolean)
                     .join(' · ');
@@ -1319,7 +1339,7 @@ function renderCollection(params, defaultTab = 'favorit') {
                     const meta = [epText, progText, whenText].filter(Boolean).join(' · ');
                     return `<article class="history-item">
                       <a class="history-thumb" href="/nonton/${esc(item.episodeSlug)}" data-link aria-label="Tonton ${esc(item.title)}">
-                        ${item.posterUrl ? `<img src="${esc(item.posterUrl)}" alt="" loading="lazy">` : ''}
+                        ${posterImg(item.posterUrl, item.title, 'loading="lazy"')}
                       </a>
                       <div class="history-info">
                         <a class="history-title" href="/anime/${esc(item.animeSlug)}" data-link>${esc(item.title)}</a>
@@ -1431,7 +1451,7 @@ async function renderSchedule() {
             ${(day.anime || [])
               .map(
                 (a) => `<a class="day-item" href="/anime/${esc(a.slug)}" data-link>
-                  ${a.poster_url ? `<img src="${esc(a.poster_url)}" alt="" aria-hidden="true" loading="lazy">` : ''}
+                  <img src="${esc(a.poster_url || posterFallbackSrc(a.title))}" alt="" aria-hidden="true" loading="lazy">
                   <span>
                     <span class="t">${esc(a.title)}</span><br>
                     <span class="s">${a.latest_episode ? 'Episode terakhir ' + esc(a.latest_episode) : 'Jadwal baru'}${a.score ? ' · ★ ' + fmtScore(a.score) : ''}</span>

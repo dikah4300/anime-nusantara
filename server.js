@@ -74,7 +74,13 @@ function serveStatic(req, res, pathname) {
       return fail(res, 404, 'NOT_FOUND', 'Berkas tidak ditemukan');
     }
     const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache, must-revalidate' });
+    const etag = `"${data.length}-${fs.statSync(filePath).mtimeMs | 0}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { 'Cache-Control': 'no-cache, must-revalidate', ETag: etag });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache, must-revalidate', ETag: etag });
     res.end(data);
   });
 }
@@ -89,12 +95,9 @@ function serveIndex(res) {
 
 // ---------- Detail cache ----------
 const detailMemory = new Map();
+const detailInflight = new Map();
 
-async function getDetail(slug) {
-  const cached = detailMemory.get(slug);
-  const maxAge = cached && cached.data.status === 'ongoing' ? 15 * 60 * 1000 : 12 * 60 * 60 * 1000;
-  if (cached && Date.now() - cached.at < maxAge) return cached.data;
-
+async function loadDetail(slug, cached) {
   const r = await cv.get(`/v1/anime/${encodeURIComponent(slug)}`);
   if (!r.ok) {
     if (cached) return cached.data;
@@ -114,6 +117,28 @@ async function getDetail(slug) {
   delete data.episode_ranges;
   detailMemory.set(slug, { at: Date.now(), data });
   return data;
+}
+
+async function getDetail(slug) {
+  const cached = detailMemory.get(slug);
+  const maxAge = cached && cached.data.status === 'ongoing' ? 15 * 60 * 1000 : 12 * 60 * 60 * 1000;
+  if (cached && Date.now() - cached.at < maxAge) return cached.data;
+
+  // Cache kedaluwarsa: sajikan seketika, segarkan di latar belakang (antrean Craftvel bisa panjang).
+  if (cached) {
+    if (!detailInflight.has(slug)) {
+      const job = loadDetail(slug, cached)
+        .catch(() => cached.data)
+        .finally(() => detailInflight.delete(slug));
+      detailInflight.set(slug, job);
+      job.catch(() => {});
+    }
+    return cached.data;
+  }
+  if (detailInflight.has(slug)) return detailInflight.get(slug);
+  const job = loadDetail(slug, null).finally(() => detailInflight.delete(slug));
+  detailInflight.set(slug, job);
+  return job;
 }
 
 // ---------- Proxy video ----------
@@ -321,16 +346,28 @@ async function apiStatus() {
   };
 }
 
+function withoutSchedule(home) {
+  // Jadwal punya endpoint sendiri (/api/schedule); jangan ikutkan ke payload beranda.
+  if (!home || typeof home !== 'object') return home;
+  const { schedule, ...rest } = home;
+  return rest;
+}
+
 async function apiHome() {
   const home = scheduler.cachedHome();
   const maxAge = 10 * 60 * 1000;
   const stale = !home || !home.generatedAt || Date.now() - Date.parse(home.generatedAt) > maxAge;
   if (stale) {
+    if (home) {
+      // Ada cache: sajikan seketika, refresh di latar belakang.
+      scheduler.refreshHome().catch(() => {});
+      return withoutSchedule(home);
+    }
     const fresh = await scheduler.refreshHome();
     if (fresh.skipped) return home || { pending: true };
-    return scheduler.cachedHome() || home;
+    return withoutSchedule(scheduler.cachedHome() || home);
   }
-  return home;
+  return withoutSchedule(home);
 }
 
 async function apiAnimeList(q) {

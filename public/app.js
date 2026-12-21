@@ -17,7 +17,14 @@ function esc(value) {
     .replace(/'/g, '&#39;');
 }
 
+const apiCache = new Map(); // path -> { at, body } untuk navigasi bolak-balik yang instan
+
 async function api(path) {
+  const cacheable = !path.startsWith('/api/stream/') && !path.startsWith('/api/status');
+  if (cacheable) {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < 30000) return hit.body;
+  }
   const res = await fetch(path, { headers: { Accept: 'application/json' } });
   let body = null;
   try {
@@ -32,6 +39,7 @@ async function api(path) {
     err.body = body;
     throw err;
   }
+  if (cacheable) apiCache.set(path, { at: Date.now(), body });
   return body;
 }
 
@@ -499,14 +507,17 @@ function bindCatalogForm(basePath, params) {
 async function renderCatalog(params) {
   setActiveNav('anime');
   loading('Memuat katalog...');
-  if (!state.genres) {
-    try {
-      const g = await api('/api/genres');
-      state.genres = g.data || [];
-    } catch (err) {
-      state.genres = [];
-    }
-  }
+
+  // Genre dan katalog dimuat paralel, bukan bergiliran menunggu.
+  const genresPromise = state.genres
+    ? Promise.resolve()
+    : api('/api/genres')
+        .then((g) => {
+          state.genres = g.data || [];
+        })
+        .catch(() => {
+          state.genres = [];
+        });
 
   let payload;
   try {
@@ -514,7 +525,8 @@ async function renderCatalog(params) {
     ['q', 'genre', 'status', 'sort', 'page', 'limit'].forEach((k) => {
       if (params[k]) qs.set(k, params[k]);
     });
-    payload = await api('/api/anime?' + qs.toString());
+    const [catalogPayload] = await Promise.all([api('/api/anime?' + qs.toString()), genresPromise]);
+    payload = catalogPayload;
   } catch (err) {
     view.innerHTML = errorBlock(err, 'Coba lagi');
     document.getElementById('retry-btn').onclick = () => renderCatalog(params);
@@ -655,7 +667,7 @@ async function renderDetail(slug) {
       </div>
     </div>
 
-    ${data.episodes_stale ? '<div class="notice warn">Daftar episode memakai cache terakhir karena server sumber belum merespons.</div>' : ''}
+    ${data.episodes_stale ? '<div class="notice warn">Daftar episode memakai cache terakhir dan sedang diperbarui di latar belakang.</div>' : ''}
     ${data.episodes_error ? `<div class="notice err">Gagal memperbarui daftar episode: ${esc(data.episodes_error)}</div>` : ''}
 
     <section class="episode-box">

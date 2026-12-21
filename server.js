@@ -141,6 +141,134 @@ async function getDetail(slug) {
   return job;
 }
 
+// ---------- Proxy poster ----------
+// Host poster Craftvel memberi 429 saat browser memuat puluhan poster sekaligus,
+// sehingga banyak gambar asli gagal tampil. Poster diambil sekali lewat sini
+// (maks. 3 upstream paralel, retry saat 429) lalu disajikan dari cache disk.
+const POSTER_DIR = path.join(store.DATA_DIR, 'posters');
+const posterMemory = new Map();
+const posterInflight = new Map();
+let posterActive = 0;
+const posterWaiters = [];
+
+function posterFileFor(slug) {
+  return path.join(POSTER_DIR, slug.replace(/[^a-z0-9._-]/gi, '_') + '.webp');
+}
+
+async function posterAcquire() {
+  if (posterActive >= 3) await new Promise((r) => posterWaiters.push(r));
+  posterActive++;
+}
+
+function posterRelease() {
+  posterActive--;
+  const next = posterWaiters.shift();
+  if (next) next();
+}
+
+function fetchPosterBuffer(url, redirects = 2) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'AnimeNusantara/1.0' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+        res.resume();
+        resolve(fetchPosterBuffer(new URL(res.headers.location, url).toString(), redirects - 1));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', (c) => {
+        size += c.length;
+        if (size > 2e6) req.destroy(new Error('Poster terlalu besar'));
+        else chunks.push(c);
+      });
+      res.on('end', () => {
+        if (res.statusCode === 200) resolve(Buffer.concat(chunks));
+        else {
+          const err = new Error('Upstream poster HTTP ' + res.statusCode);
+          err.status = res.statusCode;
+          reject(err);
+        }
+      });
+    });
+    req.setTimeout(15000, () => req.destroy(new Error('Timeout poster')));
+    req.on('error', reject);
+  });
+}
+
+async function fetchPosterWithRetry(url) {
+  await posterAcquire();
+  try {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await fetchPosterBuffer(url);
+      } catch (err) {
+        lastErr = err;
+        if (err.status && err.status !== 429 && err.status < 500) break;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+      }
+    }
+    throw lastErr || new Error('Poster gagal dimuat');
+  } finally {
+    posterRelease();
+  }
+}
+
+async function servePoster(res, rawSlug) {
+  let slug;
+  try {
+    slug = decodeURIComponent(String(rawSlug || '').replace(/\.webp$/, ''));
+  } catch (err) {
+    return fail(res, 400, 'BAD_SLUG', 'Slug poster tidak valid');
+  }
+  if (!slug || slug.length > 300) return fail(res, 400, 'BAD_SLUG', 'Slug poster tidak valid');
+
+  const sendBuffer = (buf) => {
+    res.writeHead(200, {
+      'Content-Type': 'image/webp',
+      'Cache-Control': 'public, max-age=86400, immutable',
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+  };
+
+  const mem = posterMemory.get(slug);
+  if (mem) return sendBuffer(mem);
+
+  const file = posterFileFor(slug);
+  try {
+    const disk = fs.readFileSync(file);
+    posterMemory.set(slug, disk);
+    return sendBuffer(disk);
+  } catch (err) { /* belum ada di cache */ }
+
+  if (!posterInflight.has(slug)) {
+    const catalogItem = catalog.bySlug(slug);
+    const upstream = (catalogItem && catalogItem.poster_url && catalogItem.poster_url.includes('media.craftvel.com'))
+      ? catalogItem.poster_url
+      : 'https://media.craftvel.com/v1/poster/anime/' + encodeURIComponent(slug) + '.webp';
+    const job = fetchPosterWithRetry(upstream)
+      .then((buf) => {
+        try {
+          fs.mkdirSync(POSTER_DIR, { recursive: true });
+          const tmp = file + '.tmp';
+          fs.writeFileSync(tmp, buf);
+          fs.renameSync(tmp, file);
+        } catch (err) { /* cache disk gagal tidak masalah */ }
+        if (posterMemory.size > 500) posterMemory.clear();
+        posterMemory.set(slug, buf);
+        return buf;
+      })
+      .finally(() => posterInflight.delete(slug));
+    posterInflight.set(slug, job);
+  }
+  try {
+    return sendBuffer(await posterInflight.get(slug));
+  } catch (err) {
+    return fail(res, err.status === 404 ? 404 : 502, 'POSTER_ERROR', 'Poster tidak dapat dimuat');
+  }
+}
+
 // ---------- Proxy video ----------
 // Media host mengirim Alt-Svc h3 sehingga Chromium kadang memilih QUIC dan berhenti
 // di readyState 0. Relay lewat server lokal membuat pemutaran konsisten.
@@ -536,6 +664,10 @@ async function router(req, res) {
     } catch (err) {
       return fail(res, err.status && err.status !== 0 ? err.status : 502, err.code || 'ANIME_ERROR', err.message);
     }
+  }
+
+  if (pathname.startsWith('/api/poster/')) {
+    return servePoster(res, pathname.slice('/api/poster/'.length));
   }
 
   if (pathname.startsWith('/api/stream/')) {

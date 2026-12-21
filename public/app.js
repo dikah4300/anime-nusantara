@@ -36,9 +36,21 @@ function posterFallbackSrc(title) {
   return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
 }
 
+function posterSrc(url, title) {
+  if (!url) return posterFallbackSrc(title);
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'media.craftvel.com') {
+      const file = u.pathname.split('/').pop().replace(/\.webp$/, '');
+      return '/api/poster/' + encodeURIComponent(decodeURIComponent(file));
+    }
+  } catch (err) { /* URL tidak valid: pakai apa adanya, penangan error akan menggantinya */ }
+  return url;
+}
+
 function posterImg(url, title, attrs) {
   const a = attrs || 'loading="lazy" width="300" height="450"';
-  return `<img src="${esc(url || posterFallbackSrc(title))}" alt="Poster ${esc(title || '')}" ${a}>`;
+  return `<img src="${esc(posterSrc(url, title))}" alt="Poster ${esc(title || '')}" ${a}>`;
 }
 
 // Poster yang URL-nya rusak/404 otomatis diganti poster pengganti berinisial judul.
@@ -322,7 +334,7 @@ async function renderHome() {
   if (hero) {
     html += `<section class="hero">
       <div class="hero-media">
-        <img src="${esc(hero.anime.poster_url || posterFallbackSrc(hero.anime.title))}" alt="" aria-hidden="true">
+        <img src="${esc(posterSrc(hero.anime.poster_url, hero.anime.title))}" alt="" aria-hidden="true">
       </div>
       <div class="hero-body">
         <p class="small muted">Episode terbaru · ${esc(hero.released_label || fmtDate(hero.released_at) || '')}</p>
@@ -1451,7 +1463,7 @@ async function renderSchedule() {
             ${(day.anime || [])
               .map(
                 (a) => `<a class="day-item" href="/anime/${esc(a.slug)}" data-link>
-                  <img src="${esc(a.poster_url || posterFallbackSrc(a.title))}" alt="" aria-hidden="true" loading="lazy">
+                  <img src="${esc(posterSrc(a.poster_url, a.title))}" alt="" aria-hidden="true" loading="lazy">
                   <span>
                     <span class="t">${esc(a.title)}</span><br>
                     <span class="s">${a.latest_episode ? 'Episode terakhir ' + esc(a.latest_episode) : 'Jadwal baru'}${a.score ? ' · ★ ' + fmtScore(a.score) : ''}</span>

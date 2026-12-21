@@ -8,6 +8,9 @@ logs/
 # dependensi (proyek ini tanpa dependensi, jaga-jaga)
 node_modules/
 
+# cache poster hasil proxy /api/poster (diunduh ulang saat runtime)
+data/posters/
+
 # berkas OS / editor
 .DS_Store
 Thumbs.db

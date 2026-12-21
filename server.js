@@ -16,6 +16,7 @@
 
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const store = require('./lib/store');
@@ -669,6 +670,183 @@ async function apiStream(epSlug, q) {
   };
 }
 
+// ---------- Autentikasi & data per pengguna ----------
+// Akun disimpan di data/users.json (lewat store): password hanya disimpan sebagai
+// hash scrypt+salt, sesi sebagai hash token. Data pengguna = favorit, riwayat,
+// episode tertandai ditonton, dan posisi terakhir pemutar.
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const loginAttempts = new Map();
+
+function readUsers() {
+  const users = store.read('users', null);
+  return users && typeof users === 'object' ? users : {};
+}
+
+function readSessions() {
+  const sessions = store.read('sessions', null);
+  return sessions && typeof sessions === 'object' ? sessions : {};
+}
+
+function tokenHash(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function makeSession(username) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const sessions = readSessions();
+  const now = Date.now();
+  for (const key of Object.keys(sessions)) {
+    if (!sessions[key] || sessions[key].expiresAt < now) delete sessions[key];
+  }
+  sessions[tokenHash(token)] = { username, expiresAt: now + SESSION_MS };
+  store.write('sessions', sessions);
+  return token;
+}
+
+function sessionUser(req) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return null;
+  const session = readSessions()[tokenHash(token)];
+  if (!session || session.expiresAt < Date.now()) return null;
+  return session.username;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 262144) req.destroy(new Error('Body terlalu besar'));
+      else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch (err) {
+        reject(new Error('Body JSON tidak valid'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function authRateLimited(req) {
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const list = (loginAttempts.get(ip) || []).filter((t) => now - t < 60000);
+  list.push(now);
+  loginAttempts.set(ip, list);
+  return list.length > 10;
+}
+
+function defaultUserData() {
+  return { bookmarks: [], history: [], watched: {}, positions: {} };
+}
+
+function sanitizeUserData(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const bookmarks = Array.isArray(src.bookmarks) ? src.bookmarks.slice(0, 1000) : [];
+  const history = Array.isArray(src.history) ? src.history.slice(0, 200) : [];
+  const watched = {};
+  if (src.watched && typeof src.watched === 'object') {
+    for (const key of Object.keys(src.watched).slice(0, 1000)) {
+      const val = src.watched[key];
+      watched[key] = Array.isArray(val) ? val.filter((x) => typeof x === 'string').slice(0, 5000) : [];
+    }
+  }
+  const positions = {};
+  if (src.positions && typeof src.positions === 'object') {
+    for (const key of Object.keys(src.positions).slice(0, 500)) {
+      const val = Number(src.positions[key]);
+      if (Number.isFinite(val) && val >= 0) positions[key] = val;
+    }
+  }
+  return { bookmarks, history, watched, positions };
+}
+
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), salt, 64).toString('hex');
+}
+
+async function apiRegister(req, res) {
+  const body = await readJsonBody(req).catch(() => null);
+  if (!body) return fail(res, 400, 'BODY_INVALID', 'Data tidak valid');
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) {
+    return fail(res, 400, 'USERNAME_INVALID', 'Username 3-20 karakter, huruf kecil/angka/garis bawah saja');
+  }
+  if (password.length < 6 || password.length > 128) {
+    return fail(res, 400, 'PASSWORD_INVALID', 'Password minimal 6 karakter');
+  }
+  const users = readUsers();
+  if (users[username]) return fail(res, 409, 'USERNAME_TAKEN', 'Username sudah dipakai, pilih yang lain');
+  const salt = crypto.randomBytes(16).toString('hex');
+  users[username] = {
+    username,
+    salt,
+    hash: hashPassword(password, salt),
+    createdAt: new Date().toISOString(),
+    data: defaultUserData(),
+  };
+  store.write('users', users);
+  return ok(res, { token: makeSession(username), username });
+}
+
+async function apiLogin(req, res) {
+  if (authRateLimited(req)) return fail(res, 429, 'TOO_MANY_ATTEMPTS', 'Terlalu banyak percobaan masuk, tunggu sebentar');
+  const body = await readJsonBody(req).catch(() => null);
+  if (!body) return fail(res, 400, 'BODY_INVALID', 'Data tidak valid');
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  const user = readUsers()[username];
+  const rejectNow = () => fail(res, 401, 'LOGIN_FAILED', 'Username atau password salah');
+  if (!user) return rejectNow();
+  const candidate = Buffer.from(hashPassword(password, user.salt), 'hex');
+  const stored = Buffer.from(String(user.hash || ''), 'hex');
+  if (candidate.length !== stored.length || !crypto.timingSafeEqual(candidate, stored)) return rejectNow();
+  return ok(res, { token: makeSession(username), username });
+}
+
+async function apiLogout(req, res) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (token) {
+    const sessions = readSessions();
+    delete sessions[tokenHash(token)];
+    store.write('sessions', sessions);
+  }
+  return ok(res, { loggedOut: true });
+}
+
+function apiMe(req, res) {
+  const username = sessionUser(req);
+  if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
+  return ok(res, { username });
+}
+
+function apiGetUserData(req, res) {
+  const username = sessionUser(req);
+  if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
+  const user = readUsers()[username];
+  if (!user) return fail(res, 401, 'UNAUTHORIZED', 'Akun tidak ditemukan');
+  return ok(res, Object.assign(defaultUserData(), user.data || {}));
+}
+
+async function apiPutUserData(req, res) {
+  const username = sessionUser(req);
+  if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
+  const body = await readJsonBody(req).catch(() => null);
+  if (!body) return fail(res, 400, 'BODY_INVALID', 'Data tidak valid');
+  const users = readUsers();
+  if (!users[username]) return fail(res, 401, 'UNAUTHORIZED', 'Akun tidak ditemukan');
+  users[username].data = sanitizeUserData(body);
+  store.write('users', users);
+  return ok(res, { saved: true });
+}
+
 // Urutan jadwal: hari ini dulu, lalu hari mendatang, lalu yang belum dijadwalkan,
 // terakhir hari yang sudah lewat (supaya halaman tidak dibuka dengan rilis kemarin).
 function normalizeSchedule(days) {
@@ -767,6 +945,13 @@ async function router(req, res) {
     const ep = pathname.slice('/api/video/'.length);
     return proxyVideo(req, res, ep, q);
   }
+
+  if (pathname === '/api/auth/register' && req.method === 'POST') return apiRegister(req, res);
+  if (pathname === '/api/auth/login' && req.method === 'POST') return apiLogin(req, res);
+  if (pathname === '/api/auth/logout' && req.method === 'POST') return apiLogout(req, res);
+  if (pathname === '/api/auth/me') return apiMe(req, res);
+  if (pathname === '/api/user/data' && req.method === 'GET') return apiGetUserData(req, res);
+  if (pathname === '/api/user/data' && req.method === 'PUT') return apiPutUserData(req, res);
 
   if (pathname === '/api/donghua') {
     try {

@@ -61,13 +61,22 @@ document.addEventListener('error', (ev) => {
   img.src = posterFallbackSrc(String(img.alt || '').replace(/^Poster\s+/i, ''));
 }, true);
 
-async function api(path) {
-  const cacheable = !path.startsWith('/api/stream/') && !path.startsWith('/api/status');
+async function api(path, opts = {}) {
+  const method = opts.method || 'GET';
+  const cacheable = method === 'GET' && !path.startsWith('/api/stream/') && !path.startsWith('/api/status') && !path.startsWith('/api/auth/') && !path.startsWith('/api/user/');
   if (cacheable) {
     const hit = apiCache.get(path);
     if (hit && Date.now() - hit.at < 30000) return hit.body;
   }
-  const res = await fetch(path, { headers: { Accept: 'application/json' } });
+  const headers = { Accept: 'application/json' };
+  const token = localStorage.getItem('an:token');
+  if (token && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) headers.Authorization = 'Bearer ' + token;
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
   let body = null;
   try {
     body = await res.json();
@@ -116,6 +125,126 @@ const BOOKMARK_KEY = 'an:bookmarks';
 const WATCHED_KEY = 'an:watched';
 const HISTORY_LIMIT = 50;
 
+/* ---------------- akun & sinkronisasi data pengguna ---------------- */
+let currentUser = null;
+let suppressSync = false;
+let syncTimer = null;
+
+function collectPositions() {
+  const positions = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('anime:pos:')) {
+      const val = parseFloat(localStorage.getItem(key) || '0');
+      if (Number.isFinite(val) && val > 0) positions[key.slice('anime:pos:'.length)] = val;
+    }
+  }
+  return positions;
+}
+
+function collectUserData() {
+  return {
+    bookmarks: getBookmarks(),
+    history: getHistory(),
+    watched: readJson(WATCHED_KEY, {}),
+    positions: collectPositions(),
+  };
+}
+
+function syncUserData() {
+  if (!currentUser || suppressSync) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    api('/api/user/data', { method: 'PUT', body: collectUserData() }).catch(() => {});
+  }, 400);
+}
+
+function applyUserData(serverData, { mergeGuest = false } = {}) {
+  const server = {
+    bookmarks: Array.isArray(serverData && serverData.bookmarks) ? serverData.bookmarks : [],
+    history: Array.isArray(serverData && serverData.history) ? serverData.history : [],
+    watched: serverData && serverData.watched && typeof serverData.watched === 'object' ? serverData.watched : {},
+    positions: serverData && serverData.positions && typeof serverData.positions === 'object' ? serverData.positions : {},
+  };
+  let merged = server;
+  if (mergeGuest) {
+    const guest = collectUserData();
+    const bookmarkKeys = new Set(server.bookmarks.map((b) => b.kind + ':' + b.id));
+    const bookmarks = server.bookmarks.concat(guest.bookmarks.filter((b) => !bookmarkKeys.has(b.kind + ':' + b.id)));
+    const historyBySlug = new Map();
+    for (const item of guest.history.concat(server.history)) {
+      if (!item || !item.animeSlug) continue;
+      const prev = historyBySlug.get(item.animeSlug);
+      if (!prev || (item.updatedAt || 0) > (prev.updatedAt || 0)) historyBySlug.set(item.animeSlug, item);
+    }
+    const history = Array.from(historyBySlug.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, HISTORY_LIMIT);
+    const watched = {};
+    for (const src of [guest.watched, server.watched]) {
+      for (const slug of Object.keys(src || {})) {
+        watched[slug] = Array.from(new Set([].concat(watched[slug] || [], src[slug] || [])));
+      }
+    }
+    merged = { bookmarks, history, watched, positions: Object.assign({}, guest.positions, server.positions) };
+  }
+  suppressSync = true;
+  writeJson(BOOKMARK_KEY, merged.bookmarks);
+  writeJson(HISTORY_KEY, merged.history);
+  writeJson(WATCHED_KEY, merged.watched);
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('anime:pos:')) localStorage.removeItem(key);
+  }
+  for (const [slug, val] of Object.entries(merged.positions)) {
+    localStorage.setItem('anime:pos:' + slug, String(val));
+  }
+  suppressSync = false;
+  return merged;
+}
+
+async function establishSession(token, username, { mergeGuest = false } = {}) {
+  localStorage.setItem('an:token', token);
+  localStorage.setItem('an:user', username);
+  currentUser = username;
+  updateAuthButton();
+  try {
+    const res = await api('/api/user/data');
+    const merged = applyUserData(res.data || {}, { mergeGuest });
+    if (mergeGuest) await api('/api/user/data', { method: 'PUT', body: merged });
+  } catch (err) { /* server data gagal: tetap masuk dengan data lokal */ }
+  render();
+}
+
+async function initAuth() {
+  updateAuthButton();
+  if (!localStorage.getItem('an:token')) return;
+  try {
+    const me = await api('/api/auth/me');
+    currentUser = me.data.username;
+    localStorage.setItem('an:user', currentUser);
+    const res = await api('/api/user/data');
+    applyUserData(res.data || {});
+    updateAuthButton();
+    render();
+  } catch (err) {
+    localStorage.removeItem('an:token');
+    localStorage.removeItem('an:user');
+    currentUser = null;
+    updateAuthButton();
+  }
+}
+
+async function logoutUser() {
+  try {
+    await api('/api/auth/logout', { method: 'POST', body: {} });
+  } catch (err) { /* abaikan: sesi lokal tetap dibersihkan */ }
+  localStorage.removeItem('an:token');
+  localStorage.removeItem('an:user');
+  currentUser = null;
+  updateAuthButton();
+  closeAuthModal();
+  render();
+}
+
 function readJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -133,6 +262,7 @@ function writeJson(key, value) {
   } catch (err) {
     /* abaikan kuota penuh */
   }
+  if (key === HISTORY_KEY || key === BOOKMARK_KEY || key === WATCHED_KEY) syncUserData();
 }
 
 function getHistory() {
@@ -864,6 +994,7 @@ async function renderPlayer(epSlug) {
     if (video.currentTime >= 5 && Date.now() - lastSavedAt >= 4000) {
       lastSavedAt = Date.now();
       localStorage.setItem(key, String(Math.floor(video.currentTime)));
+      syncUserData();
       saveHistorySnapshot(video.currentTime, video.duration, false);
       markEpisodeWatched(animeSlug, epSlug);
     }
@@ -888,6 +1019,7 @@ async function renderPlayer(epSlug) {
 
   video.addEventListener('ended', () => {
     localStorage.removeItem('anime:pos:' + epSlug);
+    syncUserData();
     markEpisodeWatched(animeSlug, epSlug);
     saveHistorySnapshot(video.duration || 0, video.duration || 0, true);
     if (next) {
@@ -1376,7 +1508,7 @@ function renderCollection(params, defaultTab = 'favorit') {
 
     view.innerHTML = `<div class="section-head">
         <h1>Koleksi saya</h1>
-        <p>Tersimpan lokal di perangkat ini tanpa perlu akun</p>
+        <p>${currentUser ? 'Tersimpan di akun <strong>' + esc(currentUser) + '</strong> dan tersinkron antar perangkat' : 'Tersimpan lokal di perangkat ini — masuk untuk menyimpannya per akun'}</p>
       </div>
       <div class="tabs" role="tablist" aria-label="Bagian koleksi">
         <a class="tab" role="tab" href="/koleksi?tab=favorit" data-link aria-selected="${activeTab === 'favorit' ? 'true' : 'false'}">
@@ -1477,6 +1609,90 @@ async function renderSchedule() {
       .join('')}`;
 }
 
+/* ---------------- akun (masuk/daftar) ---------------- */
+let authMode = 'login';
+
+function updateAuthButton() {
+  const btn = document.getElementById('auth-btn');
+  if (!btn) return;
+  btn.textContent = currentUser || 'Masuk';
+  btn.setAttribute('aria-label', currentUser ? 'Akun ' + currentUser : 'Masuk atau daftar');
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
+    tab.setAttribute('aria-selected', tab.dataset.authTab === mode ? 'true' : 'false');
+  });
+  document.getElementById('auth-submit').textContent = mode === 'register' ? 'Buat akun' : 'Masuk';
+  document.getElementById('auth-password').setAttribute('autocomplete', mode === 'register' ? 'new-password' : 'current-password');
+  document.getElementById('auth-error').hidden = true;
+}
+
+function openAuthModal() {
+  const modal = document.getElementById('auth-modal');
+  const accountView = document.getElementById('auth-account-view');
+  const form = document.getElementById('auth-form');
+  if (currentUser) {
+    document.getElementById('auth-account-name').textContent = currentUser;
+    accountView.hidden = false;
+    form.hidden = true;
+  } else {
+    accountView.hidden = true;
+    form.hidden = false;
+  }
+  modal.hidden = false;
+  const first = currentUser ? document.getElementById('auth-logout') : document.getElementById('auth-username');
+  if (first) first.focus();
+}
+
+function closeAuthModal() {
+  const modal = document.getElementById('auth-modal');
+  if (modal) modal.hidden = true;
+}
+
+function bindAuthUI() {
+  const btn = document.getElementById('auth-btn');
+  const modal = document.getElementById('auth-modal');
+  if (!btn || !modal) return;
+  btn.addEventListener('click', openAuthModal);
+  document.getElementById('auth-close').addEventListener('click', closeAuthModal);
+  document.getElementById('auth-logout').addEventListener('click', logoutUser);
+  modal.addEventListener('click', (ev) => {
+    if (ev.target === modal) closeAuthModal();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !modal.hidden) closeAuthModal();
+  });
+  document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
+    tab.addEventListener('click', () => setAuthMode(tab.dataset.authTab));
+  });
+  document.getElementById('auth-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const username = document.getElementById('auth-username').value.trim();
+    const password = document.getElementById('auth-password').value;
+    const errorEl = document.getElementById('auth-error');
+    const submitBtn = document.getElementById('auth-submit');
+    errorEl.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      const res = await api(authMode === 'register' ? '/api/auth/register' : '/api/auth/login', {
+        method: 'POST',
+        body: { username, password },
+      });
+      closeAuthModal();
+      document.getElementById('auth-password').value = '';
+      await establishSession(res.data.token, res.data.username, { mergeGuest: true });
+    } catch (err) {
+      errorEl.textContent = err.message || 'Gagal masuk';
+      errorEl.hidden = false;
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+  setAuthMode('login');
+}
+
 /* ---------------- status footer ---------------- */
 async function updateFooterStatus() {
   const el = document.getElementById('footer-status');
@@ -1550,5 +1766,7 @@ async function render() {
   updateFooterStatus();
 }
 
+bindAuthUI();
 render();
+initAuth();
 setInterval(updateFooterStatus, 60000);

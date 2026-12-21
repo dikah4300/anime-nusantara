@@ -33,8 +33,40 @@
       <input id="q" name="q" type="search" placeholder="Cari judul anime..." autocomplete="off" enterkeyhint="search">
       <button type="submit" aria-label="Cari">Cari</button>
     </form>
+    <button class="btn auth-btn" id="auth-btn" type="button">Masuk</button>
   </div>
 </header>
+
+<div class="auth-overlay" id="auth-modal" hidden>
+  <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-heading">
+    <button class="auth-close" id="auth-close" type="button" aria-label="Tutup">&times;</button>
+
+    <div id="auth-account-view" hidden>
+      <h2 id="auth-heading">Akun saya</h2>
+      <p class="muted">Masuk sebagai <strong id="auth-account-name"></strong></p>
+      <p class="small muted">Favorit anime &amp; donghua, riwayat tontonan, dan posisi terakhir tersimpan di akun ini — ikut terbawa saat kamu masuk dari perangkat atau browser lain.</p>
+      <button class="btn" id="auth-logout" type="button">Keluar</button>
+    </div>
+
+    <form id="auth-form" novalidate>
+      <div class="tabs" role="tablist" aria-label="Masuk atau daftar">
+        <button class="tab" type="button" data-auth-tab="login" aria-selected="true">Masuk</button>
+        <button class="tab" type="button" data-auth-tab="register" aria-selected="false">Daftar</button>
+      </div>
+      <div class="field">
+        <label for="auth-username">Username</label>
+        <input id="auth-username" name="username" type="text" autocomplete="username" placeholder="3-20 karakter: huruf kecil, angka, _" required>
+      </div>
+      <div class="field">
+        <label for="auth-password">Password</label>
+        <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="Minimal 6 karakter" required>
+      </div>
+      <p class="notice err" id="auth-error" role="alert" hidden></p>
+      <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">Masuk</button>
+      <p class="small muted" id="auth-hint">Belum punya akun? Buat lewat tab Daftar — riwayat dan favorit di perangkat ini akan digabung ke akunmu.</p>
+    </form>
+  </div>
+</div>
 
 <main id="main" tabindex="-1">
   <div class="wrap" id="view">

@@ -11,6 +11,10 @@ node_modules/
 # cache poster hasil proxy /api/poster (diunduh ulang saat runtime)
 data/posters/
 
+# akun & sesi lokal (hash password tidak boleh masuk repo)
+data/users.json
+data/sessions.json
+
 # berkas OS / editor
 .DS_Store
 Thumbs.db

@@ -1693,7 +1693,9 @@ const OAUTH_LABELS = {
   google: { nama: 'Google', mark: 'G' },
   facebook: { nama: 'Facebook', mark: 'f' },
   apple: { nama: 'Apple', mark: '' },
+  twitter: { nama: 'X (Twitter)', mark: 'X' },
 };
+const OAUTH_ORDER = ['google', 'facebook', 'apple', 'twitter'];
 
 async function loadOAuthProviders() {
   const box = document.getElementById('oauth-box');
@@ -1703,15 +1705,27 @@ async function loadOAuthProviders() {
   let providers = [];
   try {
     providers = (await api('/api/auth/providers')).data.providers || [];
-  } catch (err) { /* box tetap tersembunyi */ }
+  } catch (err) { /* semua tombol tampil sebagai belum dikonfigurasi */ }
   box.hidden = false;
-  target.innerHTML = providers.map((p) => {
-    const info = OAUTH_LABELS[p] || { nama: p, mark: '' };
-    return `<a class="oauth-btn" data-provider="${esc(p)}" href="/api/auth/login/${esc(p)}">` +
-      (info.mark ? `<span class="mark" aria-hidden="true">${esc(info.mark)}</span>` : '') +
-      `Lanjut dengan ${esc(info.nama)}</a>`;
+  target.innerHTML = OAUTH_ORDER.map((p) => {
+    const info = OAUTH_LABELS[p];
+    const isi = (info.mark ? `<span class="mark" aria-hidden="true">${esc(info.mark)}</span>` : '') +
+      `Lanjut dengan ${esc(info.nama)}`;
+    if (providers.includes(p)) {
+      return `<a class="oauth-btn" data-provider="${esc(p)}" href="/api/auth/login/${esc(p)}">${isi}</a>`;
+    }
+    return `<button type="button" class="oauth-btn is-off" data-provider="${esc(p)}" data-off="${esc(info.nama)}" aria-disabled="true">${isi}</button>`;
   }).join('');
   if (note) note.hidden = providers.length > 0;
+  target.querySelectorAll('button[data-off]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const errorEl = document.getElementById('auth-error');
+      if (errorEl) {
+        errorEl.textContent = 'Login ' + btn.dataset.off + ' belum diaktifkan pemilik situs (Client ID belum diisi di server).';
+        errorEl.hidden = false;
+      }
+    });
+  });
 }
 
 function bindAuthUI() {

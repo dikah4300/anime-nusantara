@@ -150,6 +150,7 @@ h3 { font-size: 1.05rem; }
 .oauth-btn[data-provider="google"] .mark { color: #ea4335; }
 .oauth-btn[data-provider="facebook"] .mark { color: #1877f2; }
 .oauth-btn[data-provider="apple"] { background: #000; color: #fff; border-color: #333; }
+.oauth-btn.is-off { opacity: .55; cursor: not-allowed; }
 
 /* ---------- Layout blocks ---------- */
 main { padding: 24px 0 48px; }

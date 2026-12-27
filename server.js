@@ -866,9 +866,16 @@ function redirectLogin(res, hash) {
 function startOAuth(req, res, provider) {
   if (!oauth.configured(provider)) return redirectLogin(res, '#login_error=belum_dikonfigurasi');
   const nonce = crypto.randomBytes(24).toString('hex');
+  let cookieValue = provider + '.' + nonce;
+  let challenge = '';
+  if (provider === 'twitter') {
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    cookieValue += '.' + verifier;
+  }
   res.writeHead(302, {
-    Location: oauth.authorizationUrl(provider, redirectUriFor(req, provider), nonce),
-    'Set-Cookie': oauthStateCookie(req, provider + '.' + nonce, 600),
+    Location: oauth.authorizationUrl(provider, redirectUriFor(req, provider), nonce, challenge),
+    'Set-Cookie': oauthStateCookie(req, cookieValue, 600),
     'Cache-Control': 'no-store',
   });
   res.end();
@@ -949,9 +956,10 @@ async function oauthCallback(req, res, provider, url) {
   if (params.get('error')) return gagal('ditolak');
   const code = params.get('code') || '';
   const state = params.get('state') || '';
-  if (!code || cookieValue(req, 'an_oauth') !== provider + '.' + state) return gagal('state_tidak_valid');
+  const cookieParts = cookieValue(req, 'an_oauth').split('.');
+  if (!code || cookieParts[0] !== provider || cookieParts[1] !== state) return gagal('state_tidak_valid');
   try {
-    const profile = await oauth.exchangeCode(provider, code, redirectUriFor(req, provider));
+    const profile = await oauth.exchangeCode(provider, code, redirectUriFor(req, provider), cookieParts[2] || '');
     if (!profile.sub) return gagal('profil_kosong');
     if (provider === 'apple' && params.get('user')) {
       try {
@@ -1099,9 +1107,9 @@ async function router(req, res) {
   if (pathname === '/api/auth/me') return apiMe(req, res);
   if (pathname === '/api/auth/providers') return ok(res, { providers: oauth.listConfigured() });
   {
-    const mulai = pathname.match(/^\/api\/auth\/login\/(google|facebook|apple)$/);
+    const mulai = pathname.match(/^\/api\/auth\/login\/(google|facebook|apple|twitter)$/);
     if (mulai) return startOAuth(req, res, mulai[1]);
-    const balik = pathname.match(/^\/api\/auth\/callback\/(google|facebook|apple)$/);
+    const balik = pathname.match(/^\/api\/auth\/callback\/(google|facebook|apple|twitter)$/);
     if (balik) return oauthCallback(req, res, balik[1], q);
   }
   if (pathname === '/api/user/data' && req.method === 'GET') return apiGetUserData(req, res);

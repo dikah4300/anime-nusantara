@@ -25,6 +25,7 @@ const catalog = require('./lib/catalog');
 const episodes = require('./lib/episodes');
 const streams = require('./lib/streams');
 const donghua = require('./lib/anichin');
+const oauth = require('./lib/oauth');
 const scheduler = require('./lib/scheduler');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -804,6 +805,7 @@ async function apiLogin(req, res) {
   const user = readUsers()[username];
   const rejectNow = () => fail(res, 401, 'LOGIN_FAILED', 'Username atau password salah');
   if (!user) return rejectNow();
+  if (!user.salt || !user.hash) return rejectNow(); // akun OAuth (Google/Apple/Facebook) tak punya password
   const candidate = Buffer.from(hashPassword(password, user.salt), 'hex');
   const stored = Buffer.from(String(user.hash || ''), 'hex');
   if (candidate.length !== stored.length || !crypto.timingSafeEqual(candidate, stored)) return rejectNow();
@@ -824,7 +826,152 @@ async function apiLogout(req, res) {
 function apiMe(req, res) {
   const username = sessionUser(req);
   if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
-  return ok(res, { username });
+  const user = readUsers()[username] || {};
+  return ok(res, {
+    username,
+    name: user.displayName || username,
+    picture: user.picture || '',
+    providers: Object.keys(user.providers || {}),
+  });
+}
+
+// ---------- Login sosial (Google / Facebook / Apple) ----------
+function cookieValue(req, name) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return '';
+}
+
+function oauthStateCookie(req, value, maxAgeSec) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const secure = proto === 'https' || Boolean(req.socket && req.socket.encrypted) || Boolean(process.env.VERCEL);
+  return 'an_oauth=' + encodeURIComponent(value) +
+    '; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=' + maxAgeSec + (secure ? '; Secure' : '');
+}
+
+function redirectUriFor(req, provider) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() ||
+    (req.socket && req.socket.encrypted ? 'https' : 'http');
+  return proto + '://' + req.headers.host + '/api/auth/callback/' + provider;
+}
+
+function redirectLogin(res, hash) {
+  res.writeHead(302, { Location: '/' + hash, 'Cache-Control': 'no-store' });
+  res.end();
+}
+
+function startOAuth(req, res, provider) {
+  if (!oauth.configured(provider)) return redirectLogin(res, '#login_error=belum_dikonfigurasi');
+  const nonce = crypto.randomBytes(24).toString('hex');
+  res.writeHead(302, {
+    Location: oauth.authorizationUrl(provider, redirectUriFor(req, provider), nonce),
+    'Set-Cookie': oauthStateCookie(req, provider + '.' + nonce, 600),
+    'Cache-Control': 'no-store',
+  });
+  res.end();
+}
+
+function readFormBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 65536) req.destroy(new Error('Body terlalu besar'));
+      else chunks.push(c);
+    });
+    req.on('end', () => resolve(new URLSearchParams(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', reject);
+  });
+}
+
+function deriveUsername(profile, users) {
+  const sumber = (profile.email && profile.email.split('@')[0]) || profile.name || profile.provider;
+  let base = sumber.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20);
+  if (base.length < 3) base = (profile.provider + '_' + base).slice(0, 20);
+  let username = base || 'pengguna';
+  while (users[username]) username = (base + '_' + crypto.randomBytes(2).toString('hex')).slice(0, 20);
+  return username;
+}
+
+function findOrCreateOAuthUser(profile) {
+  const users = readUsers();
+  for (const user of Object.values(users)) {
+    if (user.providers && user.providers[profile.provider] === profile.sub) {
+      if (profile.name && !user.displayName) user.displayName = profile.name;
+      if (profile.picture && !user.picture) user.picture = profile.picture;
+      if (profile.email && !user.email) user.email = profile.email;
+      users[user.username] = user;
+      store.write('users', users);
+      return user.username;
+    }
+  }
+  if (profile.email) {
+    for (const user of Object.values(users)) {
+      if (user.email && user.email.toLowerCase() === profile.email) {
+        user.providers = Object.assign({}, user.providers, { [profile.provider]: profile.sub });
+        if (profile.name && !user.displayName) user.displayName = profile.name;
+        if (profile.picture && !user.picture) user.picture = profile.picture;
+        users[user.username] = user;
+        store.write('users', users);
+        return user.username;
+      }
+    }
+  }
+  const username = deriveUsername(profile, users);
+  users[username] = {
+    username,
+    email: profile.email || '',
+    displayName: profile.name || username,
+    picture: profile.picture || '',
+    providers: { [profile.provider]: profile.sub },
+    createdAt: new Date().toISOString(),
+    data: defaultUserData(),
+  };
+  store.write('users', users);
+  return username;
+}
+
+async function oauthCallback(req, res, provider, url) {
+  let params = url && url.searchParams ? url.searchParams : url;
+  if (provider === 'apple' && req.method === 'POST') params = await readFormBody(req);
+  const gagal = (kode) => {
+    res.writeHead(302, {
+      Location: '/#login_error=' + encodeURIComponent(kode),
+      'Set-Cookie': oauthStateCookie(req, '', 0),
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+  };
+  if (params.get('error')) return gagal('ditolak');
+  const code = params.get('code') || '';
+  const state = params.get('state') || '';
+  if (!code || cookieValue(req, 'an_oauth') !== provider + '.' + state) return gagal('state_tidak_valid');
+  try {
+    const profile = await oauth.exchangeCode(provider, code, redirectUriFor(req, provider));
+    if (!profile.sub) return gagal('profil_kosong');
+    if (provider === 'apple' && params.get('user')) {
+      try {
+        const u = JSON.parse(params.get('user'));
+        const nama = u && u.name ? [u.name.firstName, u.name.lastName].filter(Boolean).join(' ') : '';
+        if (nama) profile.name = nama;
+      } catch (err) { /* nama Apple hanya dikirim saat persetujuan pertama */ }
+    }
+    const username = findOrCreateOAuthUser(profile);
+    const token = makeSession(username);
+    res.writeHead(302, {
+      Location: '/#auth=' + token + '&user=' + encodeURIComponent(username),
+      'Set-Cookie': oauthStateCookie(req, '', 0),
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+  } catch (err) {
+    console.error('[oauth]', provider, err.message);
+    return gagal(err.code || 'gagal');
+  }
 }
 
 function apiGetUserData(req, res) {
@@ -950,6 +1097,13 @@ async function router(req, res) {
   if (pathname === '/api/auth/login' && req.method === 'POST') return apiLogin(req, res);
   if (pathname === '/api/auth/logout' && req.method === 'POST') return apiLogout(req, res);
   if (pathname === '/api/auth/me') return apiMe(req, res);
+  if (pathname === '/api/auth/providers') return ok(res, { providers: oauth.listConfigured() });
+  {
+    const mulai = pathname.match(/^\/api\/auth\/login\/(google|facebook|apple)$/);
+    if (mulai) return startOAuth(req, res, mulai[1]);
+    const balik = pathname.match(/^\/api\/auth\/callback\/(google|facebook|apple)$/);
+    if (balik) return oauthCallback(req, res, balik[1], q);
+  }
   if (pathname === '/api/user/data' && req.method === 'GET') return apiGetUserData(req, res);
   if (pathname === '/api/user/data' && req.method === 'PUT') return apiPutUserData(req, res);
 

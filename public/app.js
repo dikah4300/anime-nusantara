@@ -127,6 +127,8 @@ const HISTORY_LIMIT = 50;
 
 /* ---------------- akun & sinkronisasi data pengguna ---------------- */
 let currentUser = null;
+let currentUserLabel = '';
+let currentUserPicture = '';
 let suppressSync = false;
 let syncTimer = null;
 
@@ -205,6 +207,8 @@ async function establishSession(token, username, { mergeGuest = false } = {}) {
   localStorage.setItem('an:token', token);
   localStorage.setItem('an:user', username);
   currentUser = username;
+  currentUserLabel = '';
+  currentUserPicture = '';
   updateAuthButton();
   try {
     const res = await api('/api/user/data');
@@ -215,11 +219,39 @@ async function establishSession(token, username, { mergeGuest = false } = {}) {
 }
 
 async function initAuth() {
+  // Balikan login sosial: token datang di fragment (#auth=...&user=...),
+  // fragment tidak pernah terkirim ke server/log.
+  if (location.hash.startsWith('#auth=')) {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const token = params.get('auth') || '';
+    const username = params.get('user') || '';
+    history.replaceState({}, '', location.pathname + location.search);
+    if (token && username) {
+      await establishSession(token, username, { mergeGuest: true });
+      return;
+    }
+  }
+  if (location.hash.startsWith('#login_error=')) {
+    const kode = decodeURIComponent(location.hash.slice('#login_error='.length));
+    history.replaceState({}, '', location.pathname + location.search);
+    setTimeout(() => {
+      openAuthModal();
+      const errorEl = document.getElementById('auth-error');
+      if (errorEl) {
+        errorEl.textContent = kode === 'belum_dikonfigurasi'
+          ? 'Login sosial belum dikonfigurasi di server.'
+          : 'Login sosial gagal (' + kode + '). Coba lagi atau pakai username/password.';
+        errorEl.hidden = false;
+      }
+    }, 0);
+  }
   updateAuthButton();
   if (!localStorage.getItem('an:token')) return;
   try {
     const me = await api('/api/auth/me');
     currentUser = me.data.username;
+    currentUserLabel = me.data.name || '';
+    currentUserPicture = me.data.picture || '';
     localStorage.setItem('an:user', currentUser);
     const res = await api('/api/user/data');
     applyUserData(res.data || {});
@@ -1615,8 +1647,9 @@ let authMode = 'login';
 function updateAuthButton() {
   const btn = document.getElementById('auth-btn');
   if (!btn) return;
-  btn.textContent = currentUser || 'Masuk';
-  btn.setAttribute('aria-label', currentUser ? 'Akun ' + currentUser : 'Masuk atau daftar');
+  const label = currentUser ? (currentUserLabel || currentUser) : 'Masuk';
+  btn.textContent = label;
+  btn.setAttribute('aria-label', currentUser ? 'Akun ' + label : 'Masuk atau daftar');
 }
 
 function setAuthMode(mode) {
@@ -1634,7 +1667,12 @@ function openAuthModal() {
   const accountView = document.getElementById('auth-account-view');
   const form = document.getElementById('auth-form');
   if (currentUser) {
-    document.getElementById('auth-account-name').textContent = currentUser;
+    document.getElementById('auth-account-name').textContent = currentUserLabel || currentUser;
+    const avatar = document.getElementById('auth-account-avatar');
+    if (avatar) {
+      avatar.hidden = !currentUserPicture;
+      if (currentUserPicture) avatar.src = currentUserPicture;
+    }
     accountView.hidden = false;
     form.hidden = true;
   } else {
@@ -1649,6 +1687,31 @@ function openAuthModal() {
 function closeAuthModal() {
   const modal = document.getElementById('auth-modal');
   if (modal) modal.hidden = true;
+}
+
+const OAUTH_LABELS = {
+  google: { nama: 'Google', mark: 'G' },
+  facebook: { nama: 'Facebook', mark: 'f' },
+  apple: { nama: 'Apple', mark: '' },
+};
+
+async function loadOAuthProviders() {
+  const box = document.getElementById('oauth-box');
+  const target = document.getElementById('oauth-buttons');
+  const note = document.getElementById('oauth-note');
+  if (!box || !target) return;
+  let providers = [];
+  try {
+    providers = (await api('/api/auth/providers')).data.providers || [];
+  } catch (err) { /* box tetap tersembunyi */ }
+  box.hidden = false;
+  target.innerHTML = providers.map((p) => {
+    const info = OAUTH_LABELS[p] || { nama: p, mark: '' };
+    return `<a class="oauth-btn" data-provider="${esc(p)}" href="/api/auth/login/${esc(p)}">` +
+      (info.mark ? `<span class="mark" aria-hidden="true">${esc(info.mark)}</span>` : '') +
+      `Lanjut dengan ${esc(info.nama)}</a>`;
+  }).join('');
+  if (note) note.hidden = providers.length > 0;
 }
 
 function bindAuthUI() {
@@ -1691,6 +1754,7 @@ function bindAuthUI() {
     }
   });
   setAuthMode('login');
+  loadOAuthProviders();
 }
 
 /* ---------------- status footer ---------------- */

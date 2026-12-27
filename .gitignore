@@ -1,6 +1,7 @@
 # kunci API jangan pernah masuk repo
 .env
 .env.*
+!.env.example
 
 # log runtime
 logs/

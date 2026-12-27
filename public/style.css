@@ -135,6 +135,21 @@ h3 { font-size: 1.05rem; }
 .auth-card .field { margin-bottom: 14px; }
 .auth-submit { width: 100%; margin-top: 4px; }
 .auth-card .tabs { margin-bottom: 18px; }
+.auth-avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-left: 6px; background: var(--surface-2); }
+.oauth-box { margin-top: 18px; }
+.oauth-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .82rem; margin-bottom: 12px; }
+.oauth-divider::before, .oauth-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.oauth-buttons { display: flex; flex-direction: column; gap: 8px; }
+.oauth-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text); font-weight: 600; font-size: .95rem;
+}
+.oauth-btn:hover { text-decoration: none; border-color: #3a4351; }
+.oauth-btn .mark { font-weight: 800; }
+.oauth-btn[data-provider="google"] .mark { color: #ea4335; }
+.oauth-btn[data-provider="facebook"] .mark { color: #1877f2; }
+.oauth-btn[data-provider="apple"] { background: #000; color: #fff; border-color: #333; }
 
 /* ---------- Layout blocks ---------- */
 main { padding: 24px 0 48px; }

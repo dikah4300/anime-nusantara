@@ -43,7 +43,7 @@
 
     <div id="auth-account-view" hidden>
       <h2 id="auth-heading">Akun saya</h2>
-      <p class="muted">Masuk sebagai <strong id="auth-account-name"></strong></p>
+      <p class="muted">Masuk sebagai <strong id="auth-account-name"></strong> <img class="auth-avatar" id="auth-account-avatar" alt="" width="28" height="28" hidden></p>
       <p class="small muted">Favorit anime &amp; donghua, riwayat tontonan, dan posisi terakhir tersimpan di akun ini — ikut terbawa saat kamu masuk dari perangkat atau browser lain.</p>
       <button class="btn" id="auth-logout" type="button">Keluar</button>
     </div>
@@ -63,6 +63,11 @@
       </div>
       <p class="notice err" id="auth-error" role="alert" hidden></p>
       <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">Masuk</button>
+      <div class="oauth-box" id="oauth-box" hidden>
+        <p class="oauth-divider"><span>atau lanjut dengan</span></p>
+        <div class="oauth-buttons" id="oauth-buttons"></div>
+        <p class="small muted" id="oauth-note" hidden>Login sosial belum dikonfigurasi — isi kredensial provider di .env (lihat .env.example).</p>
+      </div>
       <p class="small muted" id="auth-hint">Belum punya akun? Buat lewat tab Daftar — riwayat dan favorit di perangkat ini akan digabung ke akunmu.</p>
     </form>
   </div>

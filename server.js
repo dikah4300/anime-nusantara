@@ -26,6 +26,7 @@ const episodes = require('./lib/episodes');
 const streams = require('./lib/streams');
 const donghua = require('./lib/anichin');
 const oauth = require('./lib/oauth');
+const authStore = require('./lib/authstore');
 const scheduler = require('./lib/scheduler');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -678,37 +679,27 @@ async function apiStream(epSlug, q) {
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const loginAttempts = new Map();
 
-function readUsers() {
-  const users = store.read('users', null);
-  return users && typeof users === 'object' ? users : {};
-}
-
-function readSessions() {
-  const sessions = store.read('sessions', null);
-  return sessions && typeof sessions === 'object' ? sessions : {};
-}
-
 function tokenHash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
-function makeSession(username) {
+async function makeSession(username) {
   const token = crypto.randomBytes(32).toString('hex');
-  const sessions = readSessions();
+  const sessions = await authStore.loadSessions();
   const now = Date.now();
   for (const key of Object.keys(sessions)) {
     if (!sessions[key] || sessions[key].expiresAt < now) delete sessions[key];
   }
   sessions[tokenHash(token)] = { username, expiresAt: now + SESSION_MS };
-  store.write('sessions', sessions);
+  await authStore.saveSessions(sessions);
   return token;
 }
 
-function sessionUser(req) {
+async function sessionUser(req) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) return null;
-  const session = readSessions()[tokenHash(token)];
+  const session = (await authStore.loadSessions())[tokenHash(token)];
   if (!session || session.expiresAt < Date.now()) return null;
   return session.username;
 }
@@ -782,7 +773,7 @@ async function apiRegister(req, res) {
   if (password.length < 6 || password.length > 128) {
     return fail(res, 400, 'PASSWORD_INVALID', 'Password minimal 6 karakter');
   }
-  const users = readUsers();
+  const users = await authStore.loadUsers();
   if (users[username]) return fail(res, 409, 'USERNAME_TAKEN', 'Username sudah dipakai, pilih yang lain');
   const salt = crypto.randomBytes(16).toString('hex');
   users[username] = {
@@ -792,8 +783,8 @@ async function apiRegister(req, res) {
     createdAt: new Date().toISOString(),
     data: defaultUserData(),
   };
-  store.write('users', users);
-  return ok(res, { token: makeSession(username), username });
+  await authStore.saveUsers(users);
+  return ok(res, { token: await makeSession(username), username });
 }
 
 async function apiLogin(req, res) {
@@ -802,31 +793,31 @@ async function apiLogin(req, res) {
   if (!body) return fail(res, 400, 'BODY_INVALID', 'Data tidak valid');
   const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
-  const user = readUsers()[username];
+  const user = (await authStore.loadUsers())[username];
   const rejectNow = () => fail(res, 401, 'LOGIN_FAILED', 'Username atau password salah');
   if (!user) return rejectNow();
   if (!user.salt || !user.hash) return rejectNow(); // akun OAuth (Google/Apple/Facebook) tak punya password
   const candidate = Buffer.from(hashPassword(password, user.salt), 'hex');
   const stored = Buffer.from(String(user.hash || ''), 'hex');
   if (candidate.length !== stored.length || !crypto.timingSafeEqual(candidate, stored)) return rejectNow();
-  return ok(res, { token: makeSession(username), username });
+  return ok(res, { token: await makeSession(username), username });
 }
 
 async function apiLogout(req, res) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (token) {
-    const sessions = readSessions();
+    const sessions = await authStore.loadSessions();
     delete sessions[tokenHash(token)];
-    store.write('sessions', sessions);
+    await authStore.saveSessions(sessions);
   }
   return ok(res, { loggedOut: true });
 }
 
-function apiMe(req, res) {
-  const username = sessionUser(req);
+async function apiMe(req, res) {
+  const username = await sessionUser(req);
   if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
-  const user = readUsers()[username] || {};
+  const user = (await authStore.loadUsers())[username] || {};
   return ok(res, {
     username,
     name: user.displayName || username,
@@ -904,15 +895,15 @@ function deriveUsername(profile, users) {
   return username;
 }
 
-function findOrCreateOAuthUser(profile) {
-  const users = readUsers();
+async function findOrCreateOAuthUser(profile) {
+  const users = await authStore.loadUsers();
   for (const user of Object.values(users)) {
     if (user.providers && user.providers[profile.provider] === profile.sub) {
       if (profile.name && !user.displayName) user.displayName = profile.name;
       if (profile.picture && !user.picture) user.picture = profile.picture;
       if (profile.email && !user.email) user.email = profile.email;
       users[user.username] = user;
-      store.write('users', users);
+      await authStore.saveUsers(users);
       return user.username;
     }
   }
@@ -923,7 +914,7 @@ function findOrCreateOAuthUser(profile) {
         if (profile.name && !user.displayName) user.displayName = profile.name;
         if (profile.picture && !user.picture) user.picture = profile.picture;
         users[user.username] = user;
-        store.write('users', users);
+        await authStore.saveUsers(users);
         return user.username;
       }
     }
@@ -938,7 +929,7 @@ function findOrCreateOAuthUser(profile) {
     createdAt: new Date().toISOString(),
     data: defaultUserData(),
   };
-  store.write('users', users);
+  await authStore.saveUsers(users);
   return username;
 }
 
@@ -968,8 +959,8 @@ async function oauthCallback(req, res, provider, url) {
         if (nama) profile.name = nama;
       } catch (err) { /* nama Apple hanya dikirim saat persetujuan pertama */ }
     }
-    const username = findOrCreateOAuthUser(profile);
-    const token = makeSession(username);
+    const username = await findOrCreateOAuthUser(profile);
+    const token = await makeSession(username);
     res.writeHead(302, {
       Location: '/#auth=' + token + '&user=' + encodeURIComponent(username),
       'Set-Cookie': oauthStateCookie(req, '', 0),
@@ -982,23 +973,23 @@ async function oauthCallback(req, res, provider, url) {
   }
 }
 
-function apiGetUserData(req, res) {
-  const username = sessionUser(req);
+async function apiGetUserData(req, res) {
+  const username = await sessionUser(req);
   if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
-  const user = readUsers()[username];
+  const user = (await authStore.loadUsers())[username];
   if (!user) return fail(res, 401, 'UNAUTHORIZED', 'Akun tidak ditemukan');
   return ok(res, Object.assign(defaultUserData(), user.data || {}));
 }
 
 async function apiPutUserData(req, res) {
-  const username = sessionUser(req);
+  const username = await sessionUser(req);
   if (!username) return fail(res, 401, 'UNAUTHORIZED', 'Belum masuk');
   const body = await readJsonBody(req).catch(() => null);
   if (!body) return fail(res, 400, 'BODY_INVALID', 'Data tidak valid');
-  const users = readUsers();
+  const users = await authStore.loadUsers();
   if (!users[username]) return fail(res, 401, 'UNAUTHORIZED', 'Akun tidak ditemukan');
   users[username].data = sanitizeUserData(body);
-  store.write('users', users);
+  await authStore.saveUsers(users);
   return ok(res, { saved: true });
 }
 
